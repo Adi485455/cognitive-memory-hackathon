@@ -63,11 +63,12 @@
   </section>
 
   <!-- Navigation Tabs -->
-  <nav class="max-w-7xl mx-auto px-4 mt-5 flex gap-2 border-b border-slate-800 pb-2">
+  <nav class="max-w-7xl mx-auto px-4 mt-5 flex flex-wrap gap-2 border-b border-slate-800 pb-2">
     <button onclick="switchTab('ingest')" id="tab-ingest" class="tab-btn px-4 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white">1. Conversation → Episodes</button>
     <button onclick="switchTab('graph')" id="tab-graph" class="tab-btn px-4 py-2 rounded-lg text-sm font-medium bg-slate-900 text-slate-300 hover:bg-slate-800">2. Knowledge Graph</button>
     <button onclick="switchTab('retrieve')" id="tab-retrieve" class="tab-btn px-4 py-2 rounded-lg text-sm font-medium bg-slate-900 text-slate-300 hover:bg-slate-800">3. Hybrid Retrieval (RRF)</button>
     <button onclick="switchTab('eval')" id="tab-eval" class="tab-btn px-4 py-2 rounded-lg text-sm font-medium bg-slate-900 text-slate-300 hover:bg-slate-800">4. Dream & Evaluation</button>
+    <button onclick="switchTab('chat')" id="tab-chat" class="tab-btn px-4 py-2 rounded-lg text-sm font-medium bg-slate-900 text-slate-300 hover:bg-slate-800">5. Live Agent Chat</button>
   </nav>
 
   <main class="max-w-7xl mx-auto px-4 py-5">
@@ -163,6 +164,32 @@
         </div>
       </div>
     </div>
+
+    <!-- TAB 5: LIVE AGENT CHAT -->
+    <div id="panel-chat" class="tab-panel hidden grid md:grid-cols-3 gap-5">
+      <div class="md:col-span-2 glass rounded-xl p-5 flex flex-col justify-between space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-base font-semibold text-white">Memory-Powered LLM Chat (POST /v1/chat)</h2>
+            <p class="text-xs text-slate-400">Retrieves memories first, treats them as untrusted data, answers, then ingests your turn.</p>
+          </div>
+          <span id="chat-meta" class="text-xs text-slate-400"></span>
+        </div>
+        <div id="chat-history" class="bg-slate-950 border border-slate-800 rounded-lg p-4 space-y-3 h-[340px] overflow-y-auto text-sm">
+          <p class="text-slate-500 text-xs">Send a message below to chat with the memory-backed agent.</p>
+        </div>
+        <div class="flex gap-2">
+          <input id="chat-input" onkeydown="if(event.key==='Enter') sendChat()" class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500" placeholder="Ask something or share a fact (e.g. What stack does Project Orion use?)" />
+          <button onclick="sendChat()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white">Send</button>
+        </div>
+      </div>
+      <div class="glass rounded-xl p-5 space-y-3">
+        <h3 class="text-sm font-semibold text-white">Provenance: Memories Used</h3>
+        <div id="chat-used-memories" class="space-y-2 text-xs text-slate-300 max-h-[390px] overflow-y-auto">
+          <p class="text-slate-500">Memories retrieved for the latest turn will appear here.</p>
+        </div>
+      </div>
+    </div>
   </main>
 
   <script>
@@ -176,7 +203,47 @@
 
     function saveApiKey() {
       localStorage.setItem('cme_api_key', (apiKeyInput()?.value || '').trim());
-      initApiKey();
+      async function sendChat() {
+      const input = document.getElementById('chat-input');
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = '';
+      const historyEl = document.getElementById('chat-history');
+      if (historyEl.querySelector('p.text-slate-500')) historyEl.innerHTML = '';
+      historyEl.innerHTML += `<div class="text-right"><span class="inline-block bg-indigo-600 text-white rounded-lg px-3 py-2 text-xs">${msg}</span></div>`;
+      historyEl.scrollTop = historyEl.scrollHeight;
+
+      const res = await apiFetch('/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: msg, scope: scopeVal() })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        historyEl.innerHTML += `<div class="text-left"><span class="inline-block bg-rose-950 border border-rose-700 text-rose-200 rounded-lg px-3 py-2 text-xs">Error ${res.status}: ${data.detail || 'Chat failed'}</span></div>`;
+        return;
+      }
+      document.getElementById('chat-meta').textContent = `${data.provider} · ${data.latency_ms} ms · ingest: ${data.ingestion_status}`;
+      historyEl.innerHTML += `<div class="text-left"><span class="inline-block bg-slate-900 border border-slate-700 text-slate-200 rounded-lg px-3 py-2 text-xs whitespace-pre-wrap">${data.answer}</span></div>`;
+      historyEl.scrollTop = historyEl.scrollHeight;
+
+      const usedEl = document.getElementById('chat-used-memories');
+      usedEl.innerHTML = (data.used_memories || []).length
+        ? data.used_memories.map(m => `
+            <div class="bg-slate-950 border border-slate-800 rounded p-2.5">
+              <div class="flex justify-between text-indigo-300 font-medium">
+                <span>${m.relation.toUpperCase()}</span>
+                <span>score=${m.score.toFixed(3)}</span>
+              </div>
+              <div class="text-slate-200 mt-1">${m.snippet}</div>
+              <div class="text-slate-500 mt-1">id=${m.memory_id.slice(0, 8)}… · ev=${m.evidence_ids.length}</div>
+            </div>
+          `).join('')
+        : '<p class="text-slate-500">No prior memories matched this turn.</p>';
+      refreshAll();
+    }
+
+    initApiKey();
     refreshAll();
     }
 
@@ -235,7 +302,47 @@
           </div>
         </div>
       `).join('');
-      initApiKey();
+      async function sendChat() {
+      const input = document.getElementById('chat-input');
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = '';
+      const historyEl = document.getElementById('chat-history');
+      if (historyEl.querySelector('p.text-slate-500')) historyEl.innerHTML = '';
+      historyEl.innerHTML += `<div class="text-right"><span class="inline-block bg-indigo-600 text-white rounded-lg px-3 py-2 text-xs">${msg}</span></div>`;
+      historyEl.scrollTop = historyEl.scrollHeight;
+
+      const res = await apiFetch('/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: msg, scope: scopeVal() })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        historyEl.innerHTML += `<div class="text-left"><span class="inline-block bg-rose-950 border border-rose-700 text-rose-200 rounded-lg px-3 py-2 text-xs">Error ${res.status}: ${data.detail || 'Chat failed'}</span></div>`;
+        return;
+      }
+      document.getElementById('chat-meta').textContent = `${data.provider} · ${data.latency_ms} ms · ingest: ${data.ingestion_status}`;
+      historyEl.innerHTML += `<div class="text-left"><span class="inline-block bg-slate-900 border border-slate-700 text-slate-200 rounded-lg px-3 py-2 text-xs whitespace-pre-wrap">${data.answer}</span></div>`;
+      historyEl.scrollTop = historyEl.scrollHeight;
+
+      const usedEl = document.getElementById('chat-used-memories');
+      usedEl.innerHTML = (data.used_memories || []).length
+        ? data.used_memories.map(m => `
+            <div class="bg-slate-950 border border-slate-800 rounded p-2.5">
+              <div class="flex justify-between text-indigo-300 font-medium">
+                <span>${m.relation.toUpperCase()}</span>
+                <span>score=${m.score.toFixed(3)}</span>
+              </div>
+              <div class="text-slate-200 mt-1">${m.snippet}</div>
+              <div class="text-slate-500 mt-1">id=${m.memory_id.slice(0, 8)}… · ev=${m.evidence_ids.length}</div>
+            </div>
+          `).join('')
+        : '<p class="text-slate-500">No prior memories matched this turn.</p>';
+      refreshAll();
+    }
+
+    initApiKey();
     refreshAll();
     }
 
@@ -358,7 +465,47 @@
           <div>Mutations Applied: <span class="text-emerald-400">${d.mutations_applied}</span></div>
         </div>
       `;
-      initApiKey();
+      async function sendChat() {
+      const input = document.getElementById('chat-input');
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = '';
+      const historyEl = document.getElementById('chat-history');
+      if (historyEl.querySelector('p.text-slate-500')) historyEl.innerHTML = '';
+      historyEl.innerHTML += `<div class="text-right"><span class="inline-block bg-indigo-600 text-white rounded-lg px-3 py-2 text-xs">${msg}</span></div>`;
+      historyEl.scrollTop = historyEl.scrollHeight;
+
+      const res = await apiFetch('/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: msg, scope: scopeVal() })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        historyEl.innerHTML += `<div class="text-left"><span class="inline-block bg-rose-950 border border-rose-700 text-rose-200 rounded-lg px-3 py-2 text-xs">Error ${res.status}: ${data.detail || 'Chat failed'}</span></div>`;
+        return;
+      }
+      document.getElementById('chat-meta').textContent = `${data.provider} · ${data.latency_ms} ms · ingest: ${data.ingestion_status}`;
+      historyEl.innerHTML += `<div class="text-left"><span class="inline-block bg-slate-900 border border-slate-700 text-slate-200 rounded-lg px-3 py-2 text-xs whitespace-pre-wrap">${data.answer}</span></div>`;
+      historyEl.scrollTop = historyEl.scrollHeight;
+
+      const usedEl = document.getElementById('chat-used-memories');
+      usedEl.innerHTML = (data.used_memories || []).length
+        ? data.used_memories.map(m => `
+            <div class="bg-slate-950 border border-slate-800 rounded p-2.5">
+              <div class="flex justify-between text-indigo-300 font-medium">
+                <span>${m.relation.toUpperCase()}</span>
+                <span>score=${m.score.toFixed(3)}</span>
+              </div>
+              <div class="text-slate-200 mt-1">${m.snippet}</div>
+              <div class="text-slate-500 mt-1">id=${m.memory_id.slice(0, 8)}… · ev=${m.evidence_ids.length}</div>
+            </div>
+          `).join('')
+        : '<p class="text-slate-500">No prior memories matched this turn.</p>';
+      refreshAll();
+    }
+
+    initApiKey();
     refreshAll();
     }
 
@@ -403,6 +550,46 @@
       loadStats();
       loadGraph();
       loadEvaluation();
+    }
+
+    async function sendChat() {
+      const input = document.getElementById('chat-input');
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = '';
+      const historyEl = document.getElementById('chat-history');
+      if (historyEl.querySelector('p.text-slate-500')) historyEl.innerHTML = '';
+      historyEl.innerHTML += `<div class="text-right"><span class="inline-block bg-indigo-600 text-white rounded-lg px-3 py-2 text-xs">${msg}</span></div>`;
+      historyEl.scrollTop = historyEl.scrollHeight;
+
+      const res = await apiFetch('/v1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: msg, scope: scopeVal() })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        historyEl.innerHTML += `<div class="text-left"><span class="inline-block bg-rose-950 border border-rose-700 text-rose-200 rounded-lg px-3 py-2 text-xs">Error ${res.status}: ${data.detail || 'Chat failed'}</span></div>`;
+        return;
+      }
+      document.getElementById('chat-meta').textContent = `${data.provider} · ${data.latency_ms} ms · ingest: ${data.ingestion_status}`;
+      historyEl.innerHTML += `<div class="text-left"><span class="inline-block bg-slate-900 border border-slate-700 text-slate-200 rounded-lg px-3 py-2 text-xs whitespace-pre-wrap">${data.answer}</span></div>`;
+      historyEl.scrollTop = historyEl.scrollHeight;
+
+      const usedEl = document.getElementById('chat-used-memories');
+      usedEl.innerHTML = (data.used_memories || []).length
+        ? data.used_memories.map(m => `
+            <div class="bg-slate-950 border border-slate-800 rounded p-2.5">
+              <div class="flex justify-between text-indigo-300 font-medium">
+                <span>${m.relation.toUpperCase()}</span>
+                <span>score=${m.score.toFixed(3)}</span>
+              </div>
+              <div class="text-slate-200 mt-1">${m.snippet}</div>
+              <div class="text-slate-500 mt-1">id=${m.memory_id.slice(0, 8)}… · ev=${m.evidence_ids.length}</div>
+            </div>
+          `).join('')
+        : '<p class="text-slate-500">No prior memories matched this turn.</p>';
+      refreshAll();
     }
 
     initApiKey();

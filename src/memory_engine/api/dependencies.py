@@ -5,6 +5,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+from memory_engine.api.chat_provider import ChatProvider, build_chat_provider
 from memory_engine.api.orchestrator import MemoryOrchestrator
 from memory_engine.decision import JEV, GeminiJEVAdapter
 from memory_engine.dreaming import DreamOrchestrator, DreamQueue, DreamResultStore
@@ -166,3 +167,8 @@ def get_dream_orchestrator() -> DreamOrchestrator | None:
         result_store=DreamResultStore(data_dir / "dream_results.sqlite3"),
         graph_index=synchronizer.graph_index,
     )
+
+
+def get_chat_provider() -> ChatProvider:
+    """Resolve the configured LLM chat provider."""
+    return build_chat_provider()

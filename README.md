@@ -2,7 +2,7 @@
 
 A provenance-preserving, multi-layered cognitive memory system for LLM agents. It combines a canonical SQLite memory store and immutable content-addressed evidence with derived Qdrant vector and FalkorDB/embedded graph indexes, hybrid Reciprocal Rank Fusion (RRF) retrieval, asynchronous Dream consolidation, and an interactive Studio UI.
 
-> **Test Status:** **220 passed** across Phases 1–6 (`.venv/bin/python -m pytest tests/ -q`).
+> **Test Status:** **229 passed** across Phases 1–6 (`.venv/bin/python -m pytest tests/ -q`).
 
 ---
 
@@ -53,7 +53,7 @@ flowchart LR
 - **Pluggable JEV Providers (`MEMORY_JEV_PROVIDER`):** `deterministic` (default), `gemini` (`GeminiJEVAdapter` via `google-genai`), or `typesafe` (`TypeSafeJEVAdapter`). Missing API keys log a warning and fall back to `deterministic`; unknown provider names fail fast at startup.
 - **Hybrid Graph-Vector Retrieval (`RetrievalEngine`):** Combines Qdrant semantic seeds (`all-MiniLM-L6-v2`, 384-dim), 1-hop `RELATED_TO` + 2-hop shared-entity graph expansion, Reciprocal Rank Fusion (`k=60`) blended with vector score, importance, and confidence, SQLite status/scope/temporal filtering, and token-budgeted RAG context assembly.
 - **Dream Engine (`src/memory_engine/dreaming/`):** Persistent SQLite `DreamQueue` + `DreamWorker` polling thread that selects active memories, discovers duplicates/shared-entity relationships/conflicts, persists safe `shares_entity` graph edges, and (when `auto_consolidate=True`) merges duplicate evidence IDs and archives redundant memories.
-- **Cognitive Memory Studio UI (`/`):** Built-in 4-tab web dashboard for conversation ingestion, interactive `vis-network` knowledge graph inspection, hybrid retrieval testing, and Dream/evaluation metrics.
+- **Cognitive Memory Studio UI (`/`):** Built-in 5-tab web dashboard for conversation ingestion, interactive `vis-network` knowledge graph inspection, hybrid retrieval testing, Dream/evaluation metrics, and Live Agent Chat (with `X-API-Key` support).
 - **Agent Tool SDK (`src/memory_engine/agent/tools.py`):** Python wrappers `memory_remember`, `memory_recall`, `memory_ingest_conversation`, `memory_history`, `memory_graph`, `memory_dream`.
 
 ---
@@ -108,6 +108,7 @@ docker compose up --build
 | `GET` | `/v1/memories/{memory_id}/history` | Immutable `domain_events` history for a memory |
 | `POST` | `/v1/experiences` | Process an experience through extraction + JEV + canonical persistence |
 | `POST` | `/v1/conversations/ingest` | Segment a multi-turn conversation into episodes, memories, and entities |
+| `POST` | `/v1/chat` | Retrieve memories first, generate LLM answer (Gemini/Groq), then ingest user turn |
 | `POST` | `/v1/memories/search` | Vector-only semantic search via Qdrant |
 | `POST` | `/v1/memories/retrieve` | Hybrid Graph-Vector RRF retrieval + verified evidence + RAG context |
 | `POST` | `/v1/dreams/run` | Enqueue and run one Dream pass (requires `get_dream_orchestrator`) |
@@ -132,7 +133,11 @@ docker compose up --build
 | `MEMORY_INDEX_RECONCILE_SECONDS` | `60` | Full reconciliation interval |
 | `MEMORY_DREAM_POLL_SECONDS` | `5` | `DreamWorker` queue poll interval |
 | `MEMORY_JEV_PROVIDER` | `deterministic` | `deterministic`, `gemini`, or `typesafe` |
-| `GEMINI_API_KEY` | empty | API key for `GeminiJEVAdapter` |
+| `MEMORY_CHAT_PROVIDER` | `gemini` | `gemini` or `groq` for `POST /v1/chat` |
+| `MEMORY_CHAT_TIMEOUT_SECONDS` | `20` | Upstream LLM request timeout in seconds |
+| `MEMORY_CHAT_INGEST_ASSISTANT` | `false` | If `true`, also stores assistant replies with `source="assistant"` and `confidence=0.45` |
+| `GEMINI_API_KEY` | empty | API key for `GeminiJEVAdapter` and `GeminiChatProvider` |
+| `GROQ_API_KEY` | empty | API key for `GroqChatProvider` |
 | `TYPESAFE_API_KEY` | empty | API key for `TypeSafeJEVAdapter` |
 | `MEMORY_API_KEYS` | empty | Comma-separated `X-API-Key` values; when set, non-public routes require a valid key (`401` otherwise) |
 | `MEMORY_RATE_LIMIT_REQUESTS` | `120` | Max requests per window per API key (or per IP when auth is off); `0` disables |

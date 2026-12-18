@@ -219,3 +219,28 @@ class MemoryGraphResponse(BaseModel):
     node_count: int
     edge_count: int
 
+
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=32_000)
+    scope: str = Field(default="user", min_length=1, max_length=200)
+    session_id: str | None = Field(default=None, max_length=200)
+    max_context_tokens: int = Field(default=2000, ge=100, le=16000)
+
+
+class ChatUsedMemory(BaseModel):
+    memory_id: str
+    snippet: str
+    score: float
+    relation: str
+    evidence_ids: list[str]
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    used_memories: list[ChatUsedMemory]
+    provider: str
+    latency_ms: float
+    ingestion_status: str = "stored"
+
