@@ -16,6 +16,9 @@ dependencies = [
     "sentence-transformers",
 ]
 
+[project.optional-dependencies]
+typesafe = ["typesafe-sdk"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

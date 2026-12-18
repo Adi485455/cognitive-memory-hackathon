@@ -67,6 +67,8 @@ cd Cognitive-Memory-for-LLM-Agents
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e . pytest httpx
+# Optional TypeSafe JEV SDK support:
+# pip install -e ".[typesafe]"
 cp .env.example .env
 ```
 
@@ -160,3 +162,4 @@ docker compose up --build
 3. **Evidence registry deduplicates blobs by SHA-256 content hash:** Identical content bytes share one underlying `ObjectStore` object.
 4. **JEV is heuristic by default:** The built-in `JEV` uses normalized text, token Jaccard similarity, and keyword markers. `GeminiJEVAdapter` and `TypeSafeJEVAdapter` are optional and fall back to deterministic rules if keys are absent.
 5. **Benchmarks are synthetic:** Current retrieval, scale, and consolidation numbers are from `scripts/benchmark.py` on self-generated data; no external public benchmark (LoCoMo / LongMemEval) has been run yet.
+6. **In-memory rate limiter is per-process:** `InMemoryRateLimiter` tracks sliding windows per worker process (so effective limits multiply across multiple Uvicorn/Gunicorn workers) and uses `X-Forwarded-For` when deployed behind a reverse proxy. `/docs` and `/openapi.json` are protected by `X-API-Key` when `MEMORY_API_KEYS` is enabled.

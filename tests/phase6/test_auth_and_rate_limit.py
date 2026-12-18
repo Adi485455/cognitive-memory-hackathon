@@ -79,3 +79,25 @@ def test_rate_limit_isolated_per_api_key(client, monkeypatch):
 
     # Different API key has its own quota
     assert client.get("/v1/memories", headers={"X-API-Key": "key-two"}).status_code == 200
+
+
+def test_docs_protected_and_studio_ui_supports_api_key(client, monkeypatch):
+    monkeypatch.setenv("MEMORY_API_KEYS", "secret-alpha")
+    ui = client.get("/")
+    assert ui.status_code == 200
+    assert "api-key-input" in ui.text
+    assert "X-API-Key" in ui.text
+
+    assert client.get("/docs").status_code == 401
+    assert client.get("/openapi.json").status_code == 401
+    assert client.get("/openapi.json", headers={"X-API-Key": "secret-alpha"}).status_code == 200
+
+
+def test_rate_limit_respects_x_forwarded_for(client, monkeypatch):
+    monkeypatch.delenv("MEMORY_API_KEYS", raising=False)
+    monkeypatch.setenv("MEMORY_RATE_LIMIT_REQUESTS", "1")
+    monkeypatch.setenv("MEMORY_RATE_LIMIT_WINDOW_SECONDS", "60")
+
+    assert client.get("/v1/memories", headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 200
+    assert client.get("/v1/memories", headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 429
+    assert client.get("/v1/memories", headers={"X-Forwarded-For": "203.0.113.11"}).status_code == 200

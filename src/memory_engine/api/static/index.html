@@ -24,8 +24,10 @@
         </div>
       </div>
       <div class="flex items-center gap-3">
+        <label class="text-xs text-slate-400">API Key:</label>
+        <input id="api-key-input" type="password" placeholder="optional" onchange="saveApiKey()" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-white w-28" />
         <label class="text-xs text-slate-400">Scope:</label>
-        <input id="global-scope" value="user" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-white w-28" />
+        <input id="global-scope" value="user" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-white w-24" />
         <button onclick="refreshAll()" class="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white">Refresh</button>
         <a href="/docs" target="_blank" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300">API Docs</a>
       </div>
@@ -165,6 +167,25 @@
 
   <script>
     const scopeVal = () => document.getElementById('global-scope').value.trim() || 'user';
+    const apiKeyInput = () => document.getElementById('api-key-input');
+
+    function initApiKey() {
+      const saved = localStorage.getItem('cme_api_key') || '';
+      if (apiKeyInput()) apiKeyInput().value = saved;
+    }
+
+    function saveApiKey() {
+      localStorage.setItem('cme_api_key', (apiKeyInput()?.value || '').trim());
+      initApiKey();
+    refreshAll();
+    }
+
+    async function apiFetch(url, options = {}) {
+      const headers = new Headers(options.headers || {});
+      const key = (apiKeyInput()?.value || localStorage.getItem('cme_api_key') || '').trim();
+      if (key) headers.set('X-API-Key', key);
+      return fetch(url, { ...options, headers });
+    }
 
     function switchTab(name) {
       document.querySelectorAll('.tab-panel').forEach(el => el.classList.add('hidden'));
@@ -194,7 +215,7 @@
       const text = document.getElementById('conv-input').value.trim();
       if (!text) return;
       document.getElementById('ingest-status').textContent = 'Processing episodes & entities...';
-      const res = await fetch('/v1/conversations/ingest', {
+      const res = await apiFetch('/v1/conversations/ingest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ conversation: text, scope: scopeVal() })
@@ -214,11 +235,16 @@
           </div>
         </div>
       `).join('');
-      refreshAll();
+      initApiKey();
+    refreshAll();
     }
 
     async function loadStats() {
-      const res = await fetch('/v1/memories/stats?scope=' + encodeURIComponent(scopeVal()));
+      const res = await apiFetch('/v1/memories/stats?scope=' + encodeURIComponent(scopeVal()));
+      if (res.status === 401) {
+        document.getElementById('ingest-status').textContent = '401 Unauthorized: enter your X-API-Key in the top bar.';
+        return;
+      }
       const s = await res.json();
       document.getElementById('kpi-active').textContent = s.active_memories;
       document.getElementById('kpi-entities').textContent = s.total_entities;
@@ -235,7 +261,8 @@
 
     let networkInstance = null;
     async function loadGraph() {
-      const res = await fetch('/v1/memories/graph?scope=' + encodeURIComponent(scopeVal()));
+      const res = await apiFetch('/v1/memories/graph?scope=' + encodeURIComponent(scopeVal()));
+      if (!res.ok) return;
       const g = await res.json();
       document.getElementById('kpi-edges').textContent = g.edge_count;
 
@@ -285,7 +312,7 @@
       const query = document.getElementById('retrieve-query').value.trim();
       if (!query) return;
       const limit = parseInt(document.getElementById('retrieve-limit').value || '5', 10);
-      const res = await fetch('/v1/memories/retrieve', {
+      const res = await apiFetch('/v1/memories/retrieve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, scope: scopeVal(), limit })
@@ -315,7 +342,7 @@
     }
 
     async function triggerDream() {
-      const res = await fetch('/v1/dream', {
+      const res = await apiFetch('/v1/dream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ auto_consolidate: true })
@@ -331,11 +358,13 @@
           <div>Mutations Applied: <span class="text-emerald-400">${d.mutations_applied}</span></div>
         </div>
       `;
-      refreshAll();
+      initApiKey();
+    refreshAll();
     }
 
     async function loadEvaluation() {
-      const res = await fetch('/v1/evaluation/latest');
+      const res = await apiFetch('/v1/evaluation/latest');
+      if (!res.ok) return;
       const ev = await res.json();
       if (ev.status === 'not_run') {
         document.getElementById('eval-output').innerHTML = '<p class="text-amber-400">Benchmark not run yet. Execute <code>python scripts/benchmark.py</code> to generate live accuracy & scale metrics.</p>';
@@ -376,6 +405,7 @@
       loadEvaluation();
     }
 
+    initApiKey();
     refreshAll();
   </script>
 </body>
