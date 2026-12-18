@@ -11,7 +11,7 @@ from memory_engine.kernel.events import (
 )
 from memory_engine.kernel.ids import EventId, MemoryId
 from memory_engine.kernel.manager import MemoryManager
-from memory_engine.kernel.models import Memory
+from memory_engine.kernel.models import Evidence, Memory
 from memory_engine.storage.canonical_repository import (
     CanonicalMemoryRepository,
     MemoryVersionConflictError,
@@ -78,8 +78,8 @@ class PersistentMemoryService:
                 memory_id
             )
 
-    def create(self, memory: Memory) -> Memory:
-        """Persist a new memory and its creation event."""
+    def create(self, memory: Memory, *, evidence: Evidence | None = None) -> Memory:
+        """Persist a new memory and its creation event (and optional evidence atomically)."""
         with self._lock:
             event = self._new_event(
                 memory,
@@ -87,7 +87,7 @@ class PersistentMemoryService:
             )
 
             if self._sqlite_mode:
-                self.repository.create(memory, event)
+                self.repository.create(memory, event, evidence=evidence)
             else:
                 self.repository.create(memory)
                 self.event_store.append(event)
@@ -110,6 +110,7 @@ class PersistentMemoryService:
         superseded_memory_id: MemoryId,
         *,
         expected_version: int,
+        evidence: Evidence | None = None,
     ) -> Memory:
         """Persist a replacement and its prior-memory transition together."""
         with self._lock:
@@ -132,6 +133,7 @@ class PersistentMemoryService:
                     superseded,
                     transition_event,
                     expected_version=expected_version,
+                    evidence=evidence,
                 )
             else:
                 # Compatibility fallback for repositories without transactions.
@@ -206,6 +208,7 @@ class PersistentMemoryService:
         importance: float | None = None,
         confidence: float | None = None,
         metadata: dict | None = None,
+        evidence: Evidence | None = None,
     ) -> Memory:
         """Update a memory and persist its domain event."""
         with self._lock:
@@ -232,6 +235,7 @@ class PersistentMemoryService:
                     updated,
                     event,
                     expected_version=expected_version,
+                    evidence=evidence,
                 )
             else:
                 self.repository.update(
@@ -255,6 +259,7 @@ class PersistentMemoryService:
         expected_version: int,
         evidence_ids: tuple,
         confidence: float | None = None,
+        evidence: Evidence | None = None,
     ) -> Memory:
         """Attach supporting evidence and record a reinforcement event."""
         with self._lock:
@@ -277,6 +282,7 @@ class PersistentMemoryService:
                     reinforced,
                     event,
                     expected_version=expected_version,
+                    evidence=evidence,
                 )
             else:
                 self.repository.update(

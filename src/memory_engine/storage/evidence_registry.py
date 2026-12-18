@@ -23,16 +23,44 @@ class EvidenceRegistry:
         self,
         root: str | Path,
         object_store: ObjectStore,
+        *,
+        sqlite_repository: Any | None = None,
     ) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
 
         self._registry_path = self.root / "evidence.json"
         self._object_store = object_store
+        self.sqlite_repository = sqlite_repository
         self._lock = RLock()
 
         if not self._registry_path.exists():
             self._write_records({})
+
+    def prepare(
+        self,
+        raw_content: bytes,
+        *,
+        source: str,
+        source_uri: str | None = None,
+        source_span: str | None = None,
+        observed_at: datetime | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> Evidence:
+        """Write raw bytes to ObjectStore and build an uncommitted Evidence record."""
+        if not isinstance(raw_content, bytes):
+            raise TypeError("Evidence content must be bytes")
+        timestamp = observed_at or datetime.now(timezone.utc)
+        content_hash = self._object_store.put(raw_content)
+        return Evidence(
+            evidence_id=EvidenceId.new(),
+            source=source,
+            content_hash=content_hash,
+            observed_at=timestamp,
+            source_uri=source_uri,
+            source_span=source_span,
+            metadata=dict(metadata or {}),
+        )
 
     def _read_records(self) -> dict[str, dict[str, Any]]:
         try:
@@ -126,7 +154,15 @@ class EvidenceRegistry:
             return evidence
 
     def get(self, evidence_id: EvidenceId) -> Evidence:
-        """Retrieve registered evidence metadata."""
+        """Retrieve registered evidence metadata (SQLite first, JSON fallback)."""
+        if self.sqlite_repository is not None:
+            get_ev = getattr(self.sqlite_repository, "get_evidence", None)
+            if get_ev is not None:
+                try:
+                    return get_ev(evidence_id)
+                except KeyError:
+                    pass
+
         with self._lock:
             records = self._read_records()
             key = str(evidence_id)

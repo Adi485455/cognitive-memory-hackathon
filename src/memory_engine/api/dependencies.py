@@ -90,9 +90,12 @@ def get_evidence_registry() -> EvidenceRegistry:
 
     object_store = ObjectStore(data_dir / "objects")
 
+    service = get_memory_service()
+    sqlite_repo = service.repository if hasattr(service.repository, "get_evidence") else None
     return EvidenceRegistry(
         data_dir / "evidence",
         object_store,
+        sqlite_repository=sqlite_repo,
     )
 
 

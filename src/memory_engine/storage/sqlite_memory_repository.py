@@ -20,6 +20,7 @@ from memory_engine.kernel.ids import (
 )
 from memory_engine.kernel.models import (
     Entity,
+    Evidence,
     Memory,
     MemoryStatus,
     MemoryType,
@@ -228,8 +229,10 @@ class SQLiteMemoryRepository:
         self,
         memory: Memory,
         event: MemoryDomainEvent,
+        *,
+        evidence: Evidence | None = None,
     ) -> Memory:
-        """Atomically create a memory and its creation event."""
+        """Atomically create a memory, optional evidence metadata, and its creation event."""
         self._validate_event(memory, event)
 
         if event.event_type != MemoryEventType.MEMORY_CREATED:
@@ -240,6 +243,9 @@ class SQLiteMemoryRepository:
         with self._lock, self._connect() as connection:
             try:
                 connection.execute("BEGIN IMMEDIATE")
+
+                if evidence is not None:
+                    self._insert_evidence(connection, evidence)
 
                 connection.execute(
                     """
@@ -268,6 +274,59 @@ class SQLiteMemoryRepository:
 
         return memory
 
+    @staticmethod
+    def _insert_evidence(connection: sqlite3.Connection, evidence: Evidence) -> None:
+        connection.execute(
+            """
+            INSERT INTO evidence_records(
+                evidence_id, source, content_hash, observed_at,
+                source_uri, source_span, metadata_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(evidence.evidence_id),
+                evidence.source,
+                evidence.content_hash,
+                evidence.observed_at.isoformat(),
+                evidence.source_uri,
+                evidence.source_span,
+                json.dumps(evidence.metadata, ensure_ascii=False, sort_keys=True),
+            ),
+        )
+
+    def get_evidence(self, evidence_id: EvidenceId) -> Evidence:
+        """Retrieve one evidence record from SQLite."""
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT evidence_id, source, content_hash, observed_at,
+                       source_uri, source_span, metadata_json
+                FROM evidence_records
+                WHERE evidence_id = ?
+                """,
+                (str(evidence_id),),
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"Evidence not found: {evidence_id}")
+        return Evidence(
+            evidence_id=EvidenceId(value=row["evidence_id"]),
+            source=row["source"],
+            content_hash=row["content_hash"],
+            observed_at=datetime.fromisoformat(row["observed_at"]),
+            source_uri=row["source_uri"],
+            source_span=row["source_span"],
+            metadata=json.loads(row["metadata_json"]),
+        )
+
+    def list_referenced_evidence_hashes(self) -> set[str]:
+        """Return all content hashes referenced by evidence_records in SQLite."""
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT content_hash FROM evidence_records"
+            ).fetchall()
+        return {row["content_hash"] for row in rows}
+
     def create_superseding(
         self,
         memory: Memory,
@@ -276,6 +335,7 @@ class SQLiteMemoryRepository:
         transition_event: MemoryDomainEvent,
         *,
         expected_version: int,
+        evidence: Evidence | None = None,
     ) -> tuple[Memory, Memory]:
         """Atomically add a replacement and supersede its prior version."""
         self._validate_event(memory, creation_event)
@@ -303,6 +363,9 @@ class SQLiteMemoryRepository:
                 current = self._deserialize_memory(str(superseded.memory_id), row["record_json"])
                 if superseded.created_at != current.created_at:
                     raise ValueError("created_at cannot change")
+
+                if evidence is not None:
+                    self._insert_evidence(connection, evidence)
 
                 connection.execute(
                     "INSERT INTO memories(memory_id, version, scope, status, normalized_hash, record_json) VALUES (?, ?, ?, ?, ?, ?)",
@@ -372,6 +435,7 @@ class SQLiteMemoryRepository:
         event: MemoryDomainEvent,
         *,
         expected_version: int,
+        evidence: Evidence | None = None,
     ) -> Memory:
         """Atomically update a memory and append its event."""
         self._validate_event(memory, event)
@@ -379,6 +443,8 @@ class SQLiteMemoryRepository:
         with self._lock, self._connect() as connection:
             try:
                 connection.execute("BEGIN IMMEDIATE")
+                if evidence is not None:
+                    self._insert_evidence(connection, evidence)
 
                 row = connection.execute(
                     """

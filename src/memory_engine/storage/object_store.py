@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -86,3 +87,41 @@ class ObjectStore:
     def exists(self, content_hash: str) -> bool:
         """Return whether the object exists."""
         return self._path_for(content_hash).is_file()
+
+    def list_hashes(self) -> set[str]:
+        """Return all valid SHA-256 object hashes currently stored on disk."""
+        hashes: set[str] = set()
+        if not self.root.exists():
+            return hashes
+        for prefix_dir in self.root.iterdir():
+            if not prefix_dir.is_dir() or len(prefix_dir.name) != 2:
+                continue
+            for obj_file in prefix_dir.iterdir():
+                if not obj_file.is_file() or obj_file.name.startswith("."):
+                    continue
+                candidate = prefix_dir.name + obj_file.name
+                if len(candidate) == 64 and all(c in "0123456789abcdef" for c in candidate):
+                    hashes.add(candidate)
+        return hashes
+
+    def sweep_orphans(
+        self,
+        referenced_hashes: set[str],
+        *,
+        min_age_seconds: float = 0.0,
+    ) -> int:
+        """Delete unreferenced blobs older than min_age_seconds; return deleted count."""
+        now = time.time()
+        deleted = 0
+        for content_hash in self.list_hashes():
+            if content_hash in referenced_hashes:
+                continue
+            path = self._path_for(content_hash)
+            try:
+                if min_age_seconds > 0.0 and (now - path.stat().st_mtime) < min_age_seconds:
+                    continue
+                path.unlink(missing_ok=True)
+                deleted += 1
+            except FileNotFoundError:
+                continue
+        return deleted

@@ -227,14 +227,32 @@ def create_memory(
     """Register evidence and create a canonical memory."""
 
     try:
-        evidence = evidence_registry.register(
-            request.content.encode("utf-8"),
-            source=request.source,
-            metadata={
-                "scope": request.scope,
-                **request.metadata,
-            },
+        use_atomic = (
+            getattr(memory_service, "_sqlite_mode", False)
+            and hasattr(evidence_registry, "prepare")
         )
+        if use_atomic:
+            if getattr(evidence_registry, "sqlite_repository", None) is None:
+                evidence_registry.sqlite_repository = memory_service.repository
+            evidence = evidence_registry.prepare(
+                request.content.encode("utf-8"),
+                source=request.source,
+                metadata={
+                    "scope": request.scope,
+                    **request.metadata,
+                },
+            )
+            atomic_ev = evidence
+        else:
+            evidence = evidence_registry.register(
+                request.content.encode("utf-8"),
+                source=request.source,
+                metadata={
+                    "scope": request.scope,
+                    **request.metadata,
+                },
+            )
+            atomic_ev = None
 
         memory = Memory(
             memory_id=MemoryId.new(),
@@ -248,7 +266,7 @@ def create_memory(
             metadata=request.metadata,
         )
 
-        created = memory_service.create(memory)
+        created = memory_service.create(memory, evidence=atomic_ev)
 
         if dream_orchestrator is not None and created.entity_ids:
             background_tasks.add_task(

@@ -197,15 +197,34 @@ class MemoryOrchestrator:
                 extracted_entities=extracted_entities,
             )
 
-        evidence = self.evidence_registry.register(
-            candidate.content.encode("utf-8"),
-            source=candidate.source,
-            metadata={
-                **candidate.metadata,
-                "scope": candidate.scope,
-                "source_event_id": candidate.source_event_id,
-            },
+        use_atomic_sqlite_evidence = (
+            getattr(self.memory_service, "_sqlite_mode", False)
+            and hasattr(self.evidence_registry, "prepare")
         )
+        if use_atomic_sqlite_evidence:
+            if getattr(self.evidence_registry, "sqlite_repository", None) is None:
+                self.evidence_registry.sqlite_repository = self.memory_service.repository
+            evidence = self.evidence_registry.prepare(
+                candidate.content.encode("utf-8"),
+                source=candidate.source,
+                metadata={
+                    **candidate.metadata,
+                    "scope": candidate.scope,
+                    "source_event_id": candidate.source_event_id,
+                },
+            )
+            atomic_ev = evidence
+        else:
+            evidence = self.evidence_registry.register(
+                candidate.content.encode("utf-8"),
+                source=candidate.source,
+                metadata={
+                    **candidate.metadata,
+                    "scope": candidate.scope,
+                    "source_event_id": candidate.source_event_id,
+                },
+            )
+            atomic_ev = None
 
         self._persist_entities(extracted_entities)
 
@@ -220,6 +239,7 @@ class MemoryOrchestrator:
                     expected_version=primary.version,
                     evidence_ids=evidence_ids,
                     confidence=max(primary.confidence, candidate.confidence),
+                    evidence=atomic_ev,
                 )
             else:
                 stored_memory = self.memory_service.update(
@@ -230,6 +250,7 @@ class MemoryOrchestrator:
                     importance=max(primary.importance, candidate.importance),
                     confidence=max(primary.confidence, candidate.confidence),
                     metadata={**primary.metadata, **candidate.metadata, "last_jev_action": decision.action.value, "source_event_id": candidate.source_event_id},
+                    evidence=atomic_ev,
                 )
             return OrchestrationResult(
                 event_id=event.event_id,
@@ -279,9 +300,10 @@ class MemoryOrchestrator:
                 memory,
                 primary.memory_id,
                 expected_version=primary.version,
+                evidence=atomic_ev,
             )
         else:
-            stored_memory = self.memory_service.create(memory)
+            stored_memory = self.memory_service.create(memory, evidence=atomic_ev)
 
         if decision.action == JEVAction.CREATE_RELATION:
             for target in targets:
