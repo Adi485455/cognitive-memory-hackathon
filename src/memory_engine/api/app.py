@@ -19,6 +19,7 @@ from memory_engine.api.dependencies import (
     get_memory_service,
     get_vector_index,
 )
+from memory_engine.api.middleware import AuthAndRateLimitMiddleware
 from memory_engine.api.orchestrator import MemoryOrchestrator
 from memory_engine.api.schemas import (
     ConversationIngestRequest,
@@ -118,6 +119,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(AuthAndRateLimitMiddleware)
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
