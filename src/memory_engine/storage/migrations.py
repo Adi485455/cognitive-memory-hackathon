@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 from datetime import datetime, timezone
+from uuid import uuid4
+
+logger = logging.getLogger(__name__)
 
 LATEST_SCHEMA_VERSION = 3
 
@@ -186,6 +190,7 @@ def _apply_v2(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE memories ADD COLUMN normalized_hash TEXT")
 
     rows = connection.execute("SELECT memory_id, record_json FROM memories").fetchall()
+    active_groups: dict[tuple[str, str], list[tuple[str, str, dict]]] = {}
     for row in rows:
         mid = row[0]
         data = json.loads(row[1])
@@ -196,6 +201,51 @@ def _apply_v2(connection: sqlite3.Connection) -> None:
             "UPDATE memories SET scope = ?, status = ?, normalized_hash = ? WHERE memory_id = ?",
             (scope, status, norm_hash, mid),
         )
+        if status == "active":
+            active_groups.setdefault((scope, norm_hash), []).append(
+                (str(data.get("created_at", "")), mid, data)
+            )
+
+    # Deterministically keep the newest active memory per (scope, normalized_hash)
+    # and archive older duplicates while recording an audit event.
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for (scope, norm_hash), group in active_groups.items():
+        if len(group) <= 1:
+            continue
+        group.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        for _, dup_mid, data in group[1:]:
+            new_ver = int(data.get("version", 1)) + 1
+            data["status"] = "archived"
+            data["version"] = new_ver
+            data["updated_at"] = now_iso
+            connection.execute(
+                "UPDATE memories SET version = ?, status = 'archived', record_json = ? WHERE memory_id = ?",
+                (new_ver, json.dumps(data, ensure_ascii=False, sort_keys=True), dup_mid),
+            )
+            ev_id = str(uuid4())
+            ev_json = json.dumps(
+                {
+                    "event_id": ev_id,
+                    "event_type": "memory.archived",
+                    "memory_id": dup_mid,
+                    "memory_version": new_ver,
+                    "occurred_at": now_iso,
+                    "operation_id": "migration_v2_dedup",
+                    "metadata": {"reason": "duplicate_active_memory_archived_by_migration"},
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            connection.execute(
+                "INSERT INTO domain_events(event_id, memory_id, memory_version, occurred_at, record_json) VALUES (?, ?, ?, ?, ?)",
+                (ev_id, dup_mid, new_ver, now_iso, ev_json),
+            )
+            logger.warning(
+                "Migration v2 archived duplicate active memory: memory_id=%s scope=%s hash=%s",
+                dup_mid,
+                scope,
+                norm_hash,
+            )
 
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_memories_scope_status ON memories(scope, status)"
@@ -203,8 +253,6 @@ def _apply_v2(connection: sqlite3.Connection) -> None:
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_memories_id_version ON memories(memory_id, version)"
     )
-    # Deduplicate any legacy active exact duplicates before creating partial UNIQUE index
-    # (keep earliest rowid; leave unique constraint clean)
     connection.execute(
         """
         CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_active_dedup

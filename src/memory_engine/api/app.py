@@ -60,6 +60,7 @@ from memory_engine.retrieval import RetrievalEngine
 from memory_engine.kernel.ids import EntityId, MemoryId
 from memory_engine.kernel.models import Memory
 from memory_engine.storage.canonical_repository import (
+    DuplicateMemoryError,
     MemoryVersionConflictError,
 )
 from memory_engine.storage.persistent_memory_service import (
@@ -282,6 +283,12 @@ def create_memory(
             )
 
         return serialize_memory(created)
+
+    except DuplicateMemoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
 
     except (TypeError, ValueError) as exc:
         raise HTTPException(
@@ -516,6 +523,12 @@ def update_memory(
         )
 
         return serialize_memory(updated)
+
+    except DuplicateMemoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
 
     except ValueError as exc:
         raise HTTPException(
