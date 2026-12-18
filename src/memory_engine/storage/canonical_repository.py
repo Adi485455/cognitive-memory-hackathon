@@ -7,14 +7,16 @@ import os
 import tempfile
 from pathlib import Path
 from threading import RLock
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
+from memory_engine.kernel.events import MemoryDomainEvent
 from memory_engine.kernel.ids import (
     EntityId,
     EvidenceId,
     MemoryId,
 )
 from memory_engine.kernel.models import (
+    Entity,
     Memory,
     MemoryStatus,
     MemoryType,
@@ -24,6 +26,29 @@ from memory_engine.kernel.models import (
 
 class MemoryVersionConflictError(RuntimeError):
     """Raised when a write uses a stale memory version."""
+
+
+class DuplicateMemoryError(ValueError):
+    """Raised when an active memory with the same normalized hash already exists in scope."""
+
+    def __init__(self, message: str, *, existing_memory_id: str | None = None) -> None:
+        super().__init__(message)
+        self.existing_memory_id = existing_memory_id
+
+
+@runtime_checkable
+class MemoryRepositoryProtocol(Protocol):
+    """Swappable canonical storage interface (SQLite now, Postgres later)."""
+
+    def create(self, memory: Memory, event: MemoryDomainEvent) -> Memory: ...
+    def get(self, memory_id: MemoryId) -> Memory: ...
+    def list_memories(self) -> tuple[Memory, ...]: ...
+    def update(self, memory: Memory, event: MemoryDomainEvent, *, expected_version: int) -> Memory: ...
+    def transition(self, memory: Memory, event: MemoryDomainEvent, *, expected_version: int) -> Memory: ...
+    def list_events(self) -> tuple[MemoryDomainEvent, ...]: ...
+    def list_events_for_memory(self, memory_id: MemoryId) -> tuple[MemoryDomainEvent, ...]: ...
+    def upsert_entity(self, entity: Entity) -> Entity: ...
+    def list_entities(self, scope: str | None = None) -> tuple[Entity, ...]: ...
 
 
 class CanonicalMemoryRepository:
