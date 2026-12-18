@@ -108,9 +108,13 @@ class ObjectStore:
         self,
         referenced_hashes: set[str],
         *,
-        min_age_seconds: float = 0.0,
+        min_age_seconds: float | None = None,
     ) -> int:
-        """Delete unreferenced blobs older than min_age_seconds; return deleted count."""
+        """Delete unreferenced blobs older than min_age_seconds (default 3600s)."""
+        if min_age_seconds is None:
+            min_age_seconds = float(os.getenv("MEMORY_OBJECT_GC_MIN_AGE_SECONDS", "3600"))
+        if min_age_seconds < 0:
+            raise ValueError("min_age_seconds must be non-negative")
         now = time.time()
         deleted = 0
         for content_hash in self.list_hashes():
