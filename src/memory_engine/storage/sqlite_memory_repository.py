@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
 
@@ -972,3 +972,71 @@ class SQLiteMemoryRepository:
                 )
             )
         return tuple(entities)
+
+    def get_idempotency_record(
+        self,
+        idempotency_key: str,
+        method: str,
+        path: str,
+    ) -> dict[str, Any] | None:
+        """Return a non-expired idempotency record if present."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                "DELETE FROM idempotency_keys WHERE expires_at <= ?",
+                (now_iso,),
+            )
+            row = connection.execute(
+                """
+                SELECT request_hash, status_code, response_json
+                FROM idempotency_keys
+                WHERE idempotency_key = ? AND method = ? AND path = ?
+                """,
+                (idempotency_key, method, path),
+            ).fetchone()
+            connection.commit()
+        return dict(row) if row is not None else None
+
+    def save_idempotency_record(
+        self,
+        idempotency_key: str,
+        method: str,
+        path: str,
+        *,
+        request_hash: str,
+        status_code: int,
+        response_json: str,
+        ttl_seconds: int,
+    ) -> None:
+        """Persist an idempotency response with bounded TTL."""
+        from datetime import timedelta
+
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=ttl_seconds)
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO idempotency_keys(
+                    idempotency_key, method, path, request_hash,
+                    status_code, response_json, created_at, expires_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(idempotency_key, method, path) DO UPDATE SET
+                    request_hash = excluded.request_hash,
+                    status_code = excluded.status_code,
+                    response_json = excluded.response_json,
+                    created_at = excluded.created_at,
+                    expires_at = excluded.expires_at
+                """,
+                (
+                    idempotency_key,
+                    method,
+                    path,
+                    request_hash,
+                    status_code,
+                    response_json,
+                    now.isoformat(),
+                    expires.isoformat(),
+                ),
+            )
+            connection.commit()

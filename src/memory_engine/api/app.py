@@ -25,7 +25,11 @@ from memory_engine.api.dependencies import (
     get_memory_service,
     get_vector_index,
 )
-from memory_engine.api.middleware import AuthAndRateLimitMiddleware
+from memory_engine.api.middleware import (
+    AuthAndRateLimitMiddleware,
+    IdempotencyMiddleware,
+    configured_idempotency_ttl_seconds,
+)
 from memory_engine.api.orchestrator import MemoryOrchestrator
 from memory_engine.api.schemas import (
     ChatRequest,
@@ -77,6 +81,7 @@ async def lifespan(app: FastAPI):
     get_jev_provider()
     configured_synchronous_mode()
     configured_busy_timeout_ms()
+    configured_idempotency_ttl_seconds()
     worker = None
     dream_worker = None
     synchronizer = get_index_synchronizer()
@@ -134,6 +139,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(IdempotencyMiddleware)
 app.add_middleware(AuthAndRateLimitMiddleware)
 
 
