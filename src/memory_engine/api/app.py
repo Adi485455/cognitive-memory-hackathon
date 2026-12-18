@@ -63,6 +63,10 @@ from memory_engine.storage.persistent_memory_service import (
 )
 from memory_engine.storage.index_sync import IndexSynchronizer
 from memory_engine.storage.index_sync_worker import IndexSyncWorker
+from memory_engine.storage.migrations import (
+    configured_busy_timeout_ms,
+    configured_synchronous_mode,
+)
 from memory_engine.storage.vector_index import VectorIndex
 from memory_engine.dreaming import DreamJob, DreamOrchestrator, DreamWorker
 
@@ -71,6 +75,8 @@ from memory_engine.dreaming import DreamJob, DreamOrchestrator, DreamWorker
 async def lifespan(app: FastAPI):
     """Run durable index retries for the lifetime of the API process."""
     get_jev_provider()
+    configured_synchronous_mode()
+    configured_busy_timeout_ms()
     worker = None
     dream_worker = None
     synchronizer = get_index_synchronizer()

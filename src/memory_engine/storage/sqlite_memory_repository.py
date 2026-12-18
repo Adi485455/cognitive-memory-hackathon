@@ -27,6 +27,11 @@ from memory_engine.kernel.models import (
 from memory_engine.storage.canonical_repository import (
     MemoryVersionConflictError,
 )
+from memory_engine.storage.migrations import (
+    apply_sqlite_pragmas,
+    normalize_content_hash,
+    run_migrations,
+)
 
 
 class SQLiteMemoryRepository:
@@ -43,77 +48,9 @@ class SQLiteMemoryRepository:
             )
 
         with self._connect() as connection:
-            connection.execute("PRAGMA journal_mode = WAL")
-
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS memories (
-                    memory_id TEXT PRIMARY KEY,
-                    version INTEGER NOT NULL,
-                    record_json TEXT NOT NULL
-                )
-                """
-            )
-
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS domain_events (
-                    event_id TEXT PRIMARY KEY,
-                    memory_id TEXT NOT NULL,
-                    memory_version INTEGER NOT NULL,
-                    occurred_at TEXT NOT NULL,
-                    record_json TEXT NOT NULL
-                )
-                """
-            )
-
-            connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_events_memory
-                ON domain_events(memory_id, occurred_at)
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS dream_relationships (
-                    relationship_id TEXT PRIMARY KEY,
-                    source_memory_id TEXT NOT NULL,
-                    target_memory_id TEXT NOT NULL,
-                    relation_type TEXT NOT NULL,
-                    confidence REAL NOT NULL,
-                    status TEXT NOT NULL,
-                    reason TEXT NOT NULL,
-                    evidence_ids_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    FOREIGN KEY(source_memory_id) REFERENCES memories(memory_id),
-                    FOREIGN KEY(target_memory_id) REFERENCES memories(memory_id)
-                )
-                """
-            )
-
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS index_sync_jobs (
-                    memory_id TEXT PRIMARY KEY,
-                    requested_version INTEGER NOT NULL,
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    last_error TEXT,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS entities (
-                    entity_id TEXT PRIMARY KEY,
-                    scope TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    entity_type TEXT NOT NULL,
-                    record_json TEXT NOT NULL
-                )
-                """
+            run_migrations(
+                connection,
+                check_integrity=(self.database_path != ":memory:"),
             )
 
     def _connect(self) -> sqlite3.Connection:
@@ -122,7 +59,7 @@ class SQLiteMemoryRepository:
             timeout=10.0,
         )
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
+        apply_sqlite_pragmas(connection)
         return connection
 
     @staticmethod
@@ -307,13 +244,16 @@ class SQLiteMemoryRepository:
                 connection.execute(
                     """
                     INSERT INTO memories(
-                        memory_id, version, record_json
+                        memory_id, version, scope, status, normalized_hash, record_json
                     )
-                    VALUES (?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(memory.memory_id),
                         memory.version,
+                        memory.scope,
+                        memory.status.value,
+                        normalize_content_hash(memory.content),
                         self._serialize_memory(memory),
                     ),
                 )
@@ -365,12 +305,26 @@ class SQLiteMemoryRepository:
                     raise ValueError("created_at cannot change")
 
                 connection.execute(
-                    "INSERT INTO memories(memory_id, version, record_json) VALUES (?, ?, ?)",
-                    (str(memory.memory_id), memory.version, self._serialize_memory(memory)),
+                    "INSERT INTO memories(memory_id, version, scope, status, normalized_hash, record_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        str(memory.memory_id),
+                        memory.version,
+                        memory.scope,
+                        memory.status.value,
+                        normalize_content_hash(memory.content),
+                        self._serialize_memory(memory),
+                    ),
                 )
                 connection.execute(
-                    "UPDATE memories SET version = ?, record_json = ? WHERE memory_id = ?",
-                    (superseded.version, self._serialize_memory(superseded), str(superseded.memory_id)),
+                    "UPDATE memories SET version = ?, scope = ?, status = ?, normalized_hash = ?, record_json = ? WHERE memory_id = ?",
+                    (
+                        superseded.version,
+                        superseded.scope,
+                        superseded.status.value,
+                        normalize_content_hash(superseded.content),
+                        self._serialize_memory(superseded),
+                        str(superseded.memory_id),
+                    ),
                 )
                 self._insert_event(connection, creation_event)
                 self._insert_event(connection, transition_event)
@@ -461,11 +415,14 @@ class SQLiteMemoryRepository:
                 connection.execute(
                     """
                     UPDATE memories
-                    SET version = ?, record_json = ?
+                    SET version = ?, scope = ?, status = ?, normalized_hash = ?, record_json = ?
                     WHERE memory_id = ?
                     """,
                     (
                         memory.version,
+                        memory.scope,
+                        memory.status.value,
+                        normalize_content_hash(memory.content),
                         self._serialize_memory(memory),
                         str(memory.memory_id),
                     ),
@@ -557,11 +514,14 @@ class SQLiteMemoryRepository:
                 connection.execute(
                     """
                     UPDATE memories
-                    SET version = ?, record_json = ?
+                    SET version = ?, scope = ?, status = ?, normalized_hash = ?, record_json = ?
                     WHERE memory_id = ?
                     """,
                     (
                         memory.version,
+                        memory.scope,
+                        memory.status.value,
+                        normalize_content_hash(memory.content),
                         self._serialize_memory(memory),
                         str(memory.memory_id),
                     ),
