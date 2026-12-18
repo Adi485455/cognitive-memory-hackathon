@@ -488,6 +488,60 @@ def update_memory(
 
 
 # ---------------------------------------------------------------------
+# Soft-delete (archive) a canonical memory
+# ---------------------------------------------------------------------
+
+@app.delete(
+    "/v1/memories/{memory_id}",
+    response_model=MemoryResponse,
+    tags=["Memories"],
+)
+def delete_memory(
+    memory_id: str,
+    expected_version: int | None = Query(default=None, ge=1),
+    memory_service: PersistentMemoryService = Depends(get_memory_service),
+) -> MemoryResponse:
+    """Soft-delete (archive) a canonical memory while preserving its history.
+
+    Returns 409 Conflict if the memory is already archived or if
+    expected_version does not match the current version.
+    """
+    try:
+        parsed_id = MemoryId(value=memory_id)
+        current = memory_service.get(parsed_id)
+        target_version = current.version if expected_version is None else expected_version
+        archived = memory_service.archive(
+            parsed_id,
+            expected_version=target_version,
+        )
+        return serialize_memory(archived)
+
+    except ValueError as exc:
+        detail = str(exc)
+        if "already in status archived" in detail.lower():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Memory is already archived",
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid memory ID",
+        ) from exc
+
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Memory not found",
+        ) from exc
+
+    except MemoryVersionConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+
+# ---------------------------------------------------------------------
 # Retrieve a memory's event history
 # ---------------------------------------------------------------------
 
