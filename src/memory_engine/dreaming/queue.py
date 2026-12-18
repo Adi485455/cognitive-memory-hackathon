@@ -14,6 +14,10 @@ from memory_engine.dreaming.models import (
 )
 
 
+class StaleDreamAttemptError(RuntimeError):
+    """Raised when a Dream completion targets a reaped or superseded attempt."""
+
+
 class DreamQueue:
     """Persist and coordinate Dream Engine jobs."""
 
@@ -308,10 +312,30 @@ class DreamQueue:
         job: DreamJob,
         result_payload: dict | None = None,
     ) -> DreamJob:
-        """Atomically persist result payload (if any) and mark job completed in one DB transaction."""
+        """Atomically persist result payload and mark job completed iff attempt is still RUNNING."""
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
+                cursor = connection.execute(
+                    """
+                    UPDATE dream_jobs
+                    SET status = ?, attempt = ?, record_json = ?
+                    WHERE job_id = ? AND status = ? AND attempt = ?
+                    """,
+                    (
+                        job.status.value,
+                        job.attempt,
+                        self._serialize(job),
+                        job.job_id,
+                        DreamJobStatus.RUNNING.value,
+                        job.attempt,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise StaleDreamAttemptError(
+                        f"Stale or non-running dream job attempt: job_id={job.job_id} attempt={job.attempt}"
+                    )
+
                 if result_payload is not None:
                     connection.execute(
                         """
@@ -336,21 +360,6 @@ class DreamQueue:
                         (job.job_id, serialized_res),
                     )
 
-                cursor = connection.execute(
-                    """
-                    UPDATE dream_jobs
-                    SET status = ?, attempt = ?, record_json = ?
-                    WHERE job_id = ?
-                    """,
-                    (
-                        job.status.value,
-                        job.attempt,
-                        self._serialize(job),
-                        job.job_id,
-                    ),
-                )
-                if cursor.rowcount != 1:
-                    raise KeyError(f"Dream job not found: {job.job_id}")
                 connection.commit()
             except Exception:
                 connection.rollback()

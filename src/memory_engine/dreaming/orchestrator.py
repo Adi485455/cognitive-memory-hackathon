@@ -22,7 +22,7 @@ from memory_engine.dreaming.models import (
     DreamJobStatus,
     DreamResult,
 )
-from memory_engine.dreaming.queue import DreamQueue
+from memory_engine.dreaming.queue import DreamQueue, StaleDreamAttemptError
 from memory_engine.storage.persistent_memory_service import (
     PersistentMemoryService,
 )
@@ -107,6 +107,8 @@ class DreamOrchestrator:
 
         try:
             return self._execute(running)
+        except StaleDreamAttemptError:
+            raise
         except Exception as exc:
             self._record_failure(running, exc)
             raise

@@ -64,3 +64,38 @@ def test_stuck_job_reaper_requeues_then_fails_after_max_attempts(tmp_path, monke
     reaped = queue.reap_stuck_jobs(lease_timeout_seconds=10, max_attempts=3)
     assert reaped == 1
     assert queue.get(job2.job_id).status == DreamJobStatus.FAILED
+
+
+def test_slow_reaped_job_cannot_complete_from_stale_attempt(tmp_path):
+    import pytest
+    from memory_engine.dreaming import DreamResult, StaleDreamAttemptError
+
+    db_path = tmp_path / "dream.sqlite3"
+    queue = DreamQueue(db_path)
+    result_store = DreamResultStore(db_path)
+    engine = DreamEngine()
+
+    queue.enqueue(DreamJob())
+    stale_running = queue.claim_next(engine)
+    assert stale_running is not None and stale_running.attempt == 1
+
+    # Lease expires -> reaper resets to PENDING, another worker claims attempt=2
+    expired = replace(stale_running, started_at=datetime.now(timezone.utc) - timedelta(seconds=600))
+    queue.save(expired)
+    assert queue.reap_stuck_jobs(lease_timeout_seconds=10, max_attempts=3) == 1
+
+    new_running = queue.claim_next(engine)
+    assert new_running is not None and new_running.attempt == 2
+
+    # Slow attempt=1 worker tries to complete -> must be rejected without writing result
+    completed_stale = engine.complete_job(
+        stale_running,
+        DreamResult(job_id=stale_running.job_id),
+    )
+    with pytest.raises(StaleDreamAttemptError):
+        queue.complete_with_result(completed_stale, {"result": {"job_id": stale_running.job_id}})
+
+    assert queue.get(stale_running.job_id).status == DreamJobStatus.RUNNING
+    assert queue.get(stale_running.job_id).attempt == 2
+    with pytest.raises(KeyError):
+        result_store.get(stale_running.job_id)

@@ -7,7 +7,7 @@ from memory_engine.dreaming.models import (
     DreamJobStatus,
     DreamResult,
 )
-from memory_engine.dreaming.queue import DreamQueue
+from memory_engine.dreaming.queue import DreamQueue, StaleDreamAttemptError
 from memory_engine.dreaming.candidate_selector import (
     DreamCandidateSelector,
 )
@@ -35,6 +35,7 @@ __all__ = [
     "DreamJob",
     "DreamJobStatus",
     "DreamQueue",
+    "StaleDreamAttemptError",
     "DreamResult",
     "DreamCandidateSelector",
     "ConflictCandidate",
