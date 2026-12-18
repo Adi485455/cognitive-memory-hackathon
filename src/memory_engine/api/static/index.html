@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cognitive Memory Engine — Studio & Graph Explorer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+  <style>
+    body { background: #0b0f19; color: #e2e8f0; font-family: Inter, system-ui, -apple-system, sans-serif; }
+    .glass { background: rgba(17, 24, 39, 0.85); border: 1px solid rgba(99, 102, 241, 0.22); }
+    #graph-canvas { width: 100%; height: 520px; background: #070a12; border-radius: 0.75rem; border: 1px solid #1e293b; }
+  </style>
+</head>
+<body class="min-h-screen">
+  <!-- Header -->
+  <header class="border-b border-slate-800 bg-slate-950/80 backdrop-blur sticky top-0 z-20">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-white shadow-lg shadow-indigo-500/30">CM</div>
+        <div>
+          <h1 class="text-lg font-semibold text-white">Cognitive Memory Engine</h1>
+          <p class="text-xs text-slate-400">Canonical SQLite · Qdrant Vectors · FalkorDB/Graph · Dream Consolidation</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-3">
+        <label class="text-xs text-slate-400">Scope:</label>
+        <input id="global-scope" value="user" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-white w-28" />
+        <button onclick="refreshAll()" class="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white">Refresh</button>
+        <a href="/docs" target="_blank" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300">API Docs</a>
+      </div>
+    </div>
+  </header>
+
+  <!-- KPI Strip -->
+  <section class="max-w-7xl mx-auto px-4 pt-5 grid grid-cols-2 md:grid-cols-6 gap-3">
+    <div class="glass rounded-xl p-3.5">
+      <div class="text-xs text-slate-400">Active Memories</div>
+      <div id="kpi-active" class="text-2xl font-bold text-white mt-1">0</div>
+    </div>
+    <div class="glass rounded-xl p-3.5">
+      <div class="text-xs text-slate-400">Entities Extracted</div>
+      <div id="kpi-entities" class="text-2xl font-bold text-emerald-400 mt-1">0</div>
+    </div>
+    <div class="glass rounded-xl p-3.5">
+      <div class="text-xs text-slate-400">Graph Edges</div>
+      <div id="kpi-edges" class="text-2xl font-bold text-indigo-400 mt-1">0</div>
+    </div>
+    <div class="glass rounded-xl p-3.5">
+      <div class="text-xs text-slate-400">Domain Events</div>
+      <div id="kpi-events" class="text-2xl font-bold text-sky-400 mt-1">0</div>
+    </div>
+    <div class="glass rounded-xl p-3.5">
+      <div class="text-xs text-slate-400">Storage Reduced</div>
+      <div id="kpi-reduction" class="text-2xl font-bold text-amber-400 mt-1">0%</div>
+    </div>
+    <div class="glass rounded-xl p-3.5">
+      <div class="text-xs text-slate-400">Hybrid Recall@5</div>
+      <div id="kpi-recall" class="text-2xl font-bold text-purple-400 mt-1">—</div>
+    </div>
+  </section>
+
+  <!-- Navigation Tabs -->
+  <nav class="max-w-7xl mx-auto px-4 mt-5 flex gap-2 border-b border-slate-800 pb-2">
+    <button onclick="switchTab('ingest')" id="tab-ingest" class="tab-btn px-4 py-2 rounded-lg text-sm font-medium bg-indigo-600 text-white">1. Conversation → Episodes</button>
+    <button onclick="switchTab('graph')" id="tab-graph" class="tab-btn px-4 py-2 rounded-lg text-sm font-medium bg-slate-900 text-slate-300 hover:bg-slate-800">2. Knowledge Graph</button>
+    <button onclick="switchTab('retrieve')" id="tab-retrieve" class="tab-btn px-4 py-2 rounded-lg text-sm font-medium bg-slate-900 text-slate-300 hover:bg-slate-800">3. Hybrid Retrieval (RRF)</button>
+    <button onclick="switchTab('eval')" id="tab-eval" class="tab-btn px-4 py-2 rounded-lg text-sm font-medium bg-slate-900 text-slate-300 hover:bg-slate-800">4. Dream & Evaluation</button>
+  </nav>
+
+  <main class="max-w-7xl mx-auto px-4 py-5">
+    <!-- TAB 1: CONVERSATION INGESTION -->
+    <div id="panel-ingest" class="tab-panel grid md:grid-cols-2 gap-5">
+      <div class="glass rounded-xl p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-semibold text-white">Segment Conversation into Episodes, Memories & Entities</h2>
+          <button onclick="loadSampleConversation()" class="text-xs text-indigo-400 hover:underline">Load Sample</button>
+        </div>
+        <textarea id="conv-input" rows="10" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-sm text-slate-200 focus:outline-none focus:border-indigo-500" placeholder="User: I prefer Python and FastAPI for backend services.&#10;Assistant: Noted! What databases are you using for Project Orion?&#10;User: Project Orion uses Qdrant for vectors and FalkorDB for the memory graph."></textarea>
+        <div class="flex items-center gap-3">
+          <button onclick="ingestConversation()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white">Ingest & Build Graph</button>
+          <span id="ingest-status" class="text-xs text-slate-400"></span>
+        </div>
+      </div>
+
+      <div class="glass rounded-xl p-5 space-y-3">
+        <h2 class="text-base font-semibold text-white">Extraction & JEV Output</h2>
+        <div id="ingest-output" class="text-sm text-slate-300 space-y-2 max-h-[360px] overflow-y-auto">
+          <p class="text-slate-500 text-xs">Submit a conversation to see episode segmentation, entity extraction, memory type classification (6 types), and JEV decisions.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: KNOWLEDGE GRAPH -->
+    <div id="panel-graph" class="tab-panel hidden grid md:grid-cols-3 gap-5">
+      <div class="md:col-span-2 glass rounded-xl p-4">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <h2 class="text-base font-semibold text-white">Live Memory & Entity Graph</h2>
+            <p class="text-xs text-slate-400">Blue/Indigo = Active Memory · Amber = Superseded · Slate = Archived · Emerald = Entity</p>
+          </div>
+          <button onclick="loadGraph()" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-white">Reload Graph</button>
+        </div>
+        <div id="graph-canvas"></div>
+      </div>
+      <div class="glass rounded-xl p-4 space-y-3">
+        <h2 class="text-base font-semibold text-white">Node Inspector</h2>
+        <div id="node-inspector" class="text-xs text-slate-300 space-y-2">
+          <p class="text-slate-500">Click any Memory or Entity node in the graph to inspect its content, type, version, and relationships.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: HYBRID RETRIEVAL -->
+    <div id="panel-retrieve" class="tab-panel hidden space-y-5">
+      <div class="glass rounded-xl p-5">
+        <h2 class="text-base font-semibold text-white mb-3">Hybrid Graph-Vector Retrieval (Qdrant + FalkorDB + RRF)</h2>
+        <div class="flex flex-wrap gap-3">
+          <input id="retrieve-query" class="flex-1 min-w-[260px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" placeholder="e.g. What stack does Project Orion use?" />
+          <input id="retrieve-limit" type="number" value="5" min="1" max="50" class="w-20 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" />
+          <button onclick="runRetrieve()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white">Retrieve Context</button>
+        </div>
+        <div id="retrieve-metrics" class="mt-3 text-xs text-slate-400"></div>
+      </div>
+
+      <div class="grid md:grid-cols-2 gap-5">
+        <div class="glass rounded-xl p-5">
+          <h3 class="text-sm font-semibold text-white mb-3">Ranked Memories & Provenance</h3>
+          <div id="retrieve-items" class="space-y-3 max-h-[380px] overflow-y-auto text-xs"></div>
+        </div>
+        <div class="glass rounded-xl p-5">
+          <h3 class="text-sm font-semibold text-white mb-3">Token-Budgeted RAG Context</h3>
+          <pre id="retrieve-context" class="bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs text-emerald-300 whitespace-pre-wrap max-h-[380px] overflow-y-auto"></pre>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: DREAM & EVALUATION -->
+    <div id="panel-eval" class="tab-panel hidden grid md:grid-cols-2 gap-5">
+      <div class="glass rounded-xl p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-semibold text-white">Async Dream Consolidation</h2>
+          <button onclick="triggerDream()" class="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-medium text-white">Run Dream Pass</button>
+        </div>
+        <div id="dream-output" class="text-xs text-slate-300 bg-slate-950 border border-slate-800 rounded-lg p-3">
+          Click "Run Dream Pass" to discover relationships, detect conflicts, and consolidate duplicate memories.
+        </div>
+        <div>
+          <h3 class="text-sm font-semibold text-white mb-2">6 Memory Types Distribution</h3>
+          <div id="types-breakdown" class="grid grid-cols-3 gap-2 text-xs"></div>
+        </div>
+      </div>
+
+      <div class="glass rounded-xl p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-semibold text-white">Benchmark & Evaluation Scorecard</h2>
+          <button onclick="loadEvaluation()" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-white">Reload Report</button>
+        </div>
+        <div id="eval-output" class="space-y-3 text-xs text-slate-300">
+          <p class="text-slate-500">Loading evaluation metrics...</p>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const scopeVal = () => document.getElementById('global-scope').value.trim() || 'user';
+
+    function switchTab(name) {
+      document.querySelectorAll('.tab-panel').forEach(el => el.classList.add('hidden'));
+      document.getElementById('panel-' + name).classList.remove('hidden');
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.classList.remove('bg-indigo-600', 'text-white');
+        btn.classList.add('bg-slate-900', 'text-slate-300');
+      });
+      const activeBtn = document.getElementById('tab-' + name);
+      activeBtn.classList.remove('bg-slate-900', 'text-slate-300');
+      activeBtn.classList.add('bg-indigo-600', 'text-white');
+      if (name === 'graph') loadGraph();
+      if (name === 'eval') { loadStats(); loadEvaluation(); }
+    }
+
+    function loadSampleConversation() {
+      document.getElementById('conv-input').value =
+        "User: I prefer Python and FastAPI for building backend microservices.\n" +
+        "Assistant: Got it! What project are you working on right now?\n" +
+        "User: Currently building Project Orion using Qdrant for semantic search and FalkorDB for graph memory.\n" +
+        "Assistant: Nice stack. Any deployment workflow?\n" +
+        "User: Always run pytest before deploying Project Orion with Docker.\n" +
+        "User: I prefer Python and FastAPI for building backend microservices.";
+    }
+
+    async function ingestConversation() {
+      const text = document.getElementById('conv-input').value.trim();
+      if (!text) return;
+      document.getElementById('ingest-status').textContent = 'Processing episodes & entities...';
+      const res = await fetch('/v1/conversations/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversation: text, scope: scopeVal() })
+      });
+      const data = await res.json();
+      document.getElementById('ingest-status').textContent =
+        `Done: ${data.episode_count} episodes, ${data.memories_created} stored, ${data.entities_extracted.length} entities.`;
+      const out = document.getElementById('ingest-output');
+      out.innerHTML = data.episodes.map(ep => `
+        <div class="bg-slate-950 border border-slate-800 rounded-lg p-3">
+          <div class="flex items-center justify-between">
+            <span class="font-medium text-white">Episode ${ep.episode_index}: ${ep.title}</span>
+            <span class="px-2 py-0.5 rounded bg-indigo-950 text-indigo-300 text-[11px]">${ep.memory_type} · ${ep.action.toUpperCase()}</span>
+          </div>
+          <div class="mt-1.5 flex flex-wrap gap-1">
+            ${(ep.entities || []).map(e => `<span class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[11px]">${e.name} (${e.type})</span>`).join('')}
+          </div>
+        </div>
+      `).join('');
+      refreshAll();
+    }
+
+    async function loadStats() {
+      const res = await fetch('/v1/memories/stats?scope=' + encodeURIComponent(scopeVal()));
+      const s = await res.json();
+      document.getElementById('kpi-active').textContent = s.active_memories;
+      document.getElementById('kpi-entities').textContent = s.total_entities;
+      document.getElementById('kpi-events').textContent = s.total_events;
+      document.getElementById('kpi-reduction').textContent = s.storage_reduction_percent + '%';
+      const types = ['episodic', 'semantic', 'procedural', 'preference', 'temporal', 'reflective'];
+      document.getElementById('types-breakdown').innerHTML = types.map(t => `
+        <div class="bg-slate-950 border border-slate-800 rounded p-2 flex justify-between">
+          <span class="text-slate-400 capitalize">${t}</span>
+          <span class="text-white font-semibold">${s.by_type[t] || 0}</span>
+        </div>
+      `).join('');
+    }
+
+    let networkInstance = null;
+    async function loadGraph() {
+      const res = await fetch('/v1/memories/graph?scope=' + encodeURIComponent(scopeVal()));
+      const g = await res.json();
+      document.getElementById('kpi-edges').textContent = g.edge_count;
+
+      const nodes = new vis.DataSet(g.nodes.map(n => ({
+        id: n.id,
+        label: n.label,
+        shape: n.node_type === 'entity' ? 'diamond' : 'dot',
+        size: n.node_type === 'entity' ? 18 : 14,
+        color: n.node_type === 'entity'
+          ? '#10b981'
+          : (n.status === 'active' ? '#6366f1' : (n.status === 'superseded' ? '#f59e0b' : '#475569')),
+        font: { color: '#e2e8f0', size: 11 },
+        raw: n,
+      })));
+
+      const edges = new vis.DataSet(g.edges.map(e => ({
+        from: e.source,
+        to: e.target,
+        label: e.relation,
+        font: { color: '#94a3b8', size: 9, strokeWidth: 0 },
+        color: { color: e.relation === 'SUPERSEDES' ? '#f59e0b' : '#334155' },
+        arrows: 'to',
+      })));
+
+      const container = document.getElementById('graph-canvas');
+      networkInstance = new vis.Network(container, { nodes, edges }, {
+        physics: { stabilization: true, barnesHut: { gravitationalConstant: -2200 } },
+        interaction: { hover: true },
+      });
+
+      networkInstance.on('click', params => {
+        if (!params.nodes.length) return;
+        const node = nodes.get(params.nodes[0]).raw;
+        document.getElementById('node-inspector').innerHTML = `
+          <div class="space-y-2">
+            <div class="text-sm font-semibold text-white">${node.node_type.toUpperCase()}</div>
+            <div><span class="text-slate-400">ID:</span> <code class="text-indigo-300">${node.id}</code></div>
+            <div><span class="text-slate-400">Type:</span> ${node.memory_type || '-'}</div>
+            <div><span class="text-slate-400">Status:</span> ${node.status || 'active'}</div>
+            <div class="bg-slate-950 border border-slate-800 rounded p-2 text-slate-200">${node.content || node.label}</div>
+          </div>
+        `;
+      });
+    }
+
+    async function runRetrieve() {
+      const query = document.getElementById('retrieve-query').value.trim();
+      if (!query) return;
+      const limit = parseInt(document.getElementById('retrieve-limit').value || '5', 10);
+      const res = await fetch('/v1/memories/retrieve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, scope: scopeVal(), limit })
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        document.getElementById('retrieve-metrics').textContent = 'Error: ' + (err.detail || res.status);
+        return;
+      }
+      const data = await res.json();
+      const ratio = data.context_tokens_estimate > 0
+        ? (data.raw_history_tokens_estimate / data.context_tokens_estimate).toFixed(2) + 'x'
+        : '—';
+      document.getElementById('retrieve-metrics').textContent =
+        `Found ${data.count} memories · Raw tokens: ${data.raw_history_tokens_estimate} → Context tokens: ${data.context_tokens_estimate} (Compression: ${ratio})`;
+      document.getElementById('retrieve-items').innerHTML = data.items.map(it => `
+        <div class="bg-slate-950 border border-slate-800 rounded-lg p-3">
+          <div class="flex justify-between text-indigo-300 font-medium">
+            <span>${it.relation.toUpperCase()} · ${it.memory.memory_type}</span>
+            <span>Score: ${it.score.toFixed(3)}</span>
+          </div>
+          <div class="text-white mt-1">${it.memory.content}</div>
+          <div class="text-slate-500 mt-1">Evidence: ${it.evidence.length} verified (${it.evidence_complete ? 'complete' : 'partial'})</div>
+        </div>
+      `).join('');
+      document.getElementById('retrieve-context').textContent = data.context || '(no context)';
+    }
+
+    async function triggerDream() {
+      const res = await fetch('/v1/dream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_consolidate: true })
+      });
+      const d = await res.json();
+      document.getElementById('dream-output').innerHTML = `
+        <div class="grid grid-cols-2 gap-2">
+          <div>Job ID: <span class="text-indigo-300">${d.job_id.slice(0, 8)}...</span></div>
+          <div>Status: <span class="text-emerald-400">${d.status}</span></div>
+          <div>Examined: <span class="text-white">${d.examined_memories}</span></div>
+          <div>Relationships Found: <span class="text-white">${d.discovered_relationships}</span></div>
+          <div>Duplicates Flagged: <span class="text-amber-300">${d.duplicate_candidates}</span></div>
+          <div>Mutations Applied: <span class="text-emerald-400">${d.mutations_applied}</span></div>
+        </div>
+      `;
+      refreshAll();
+    }
+
+    async function loadEvaluation() {
+      const res = await fetch('/v1/evaluation/latest');
+      const ev = await res.json();
+      if (ev.status === 'not_run') {
+        document.getElementById('eval-output').innerHTML = '<p class="text-amber-400">Benchmark not run yet. Execute <code>python scripts/benchmark.py</code> to generate live accuracy & scale metrics.</p>';
+        return;
+      }
+      if (ev.retrieval_benchmark) {
+        document.getElementById('kpi-recall').textContent = (ev.retrieval_benchmark.hybrid_recall_at_5 * 100).toFixed(1) + '%';
+      }
+      document.getElementById('eval-output').innerHTML = `
+        <div class="grid grid-cols-2 gap-3">
+          <div class="bg-slate-950 border border-slate-800 rounded p-3">
+            <div class="text-slate-400">Hybrid Recall@5 (${ev.retrieval_benchmark.query_count} queries)</div>
+            <div class="text-xl font-bold text-emerald-400 mt-1">${(ev.retrieval_benchmark.hybrid_recall_at_5 * 100).toFixed(1)}%</div>
+            <div class="text-[11px] text-slate-500">Vector-only: ${(ev.retrieval_benchmark.vector_only_recall_at_5 * 100).toFixed(1)}%</div>
+          </div>
+          <div class="bg-slate-950 border border-slate-800 rounded p-3">
+            <div class="text-slate-400">Scale Benchmark (${ev.scale_benchmark.total_events.toLocaleString()} events)</div>
+            <div class="text-xl font-bold text-indigo-400 mt-1">${ev.scale_benchmark.p95_query_ms} ms p95</div>
+            <div class="text-[11px] text-slate-500">Ingest: ${ev.scale_benchmark.events_per_sec} events/sec</div>
+          </div>
+          <div class="bg-slate-950 border border-slate-800 rounded p-3">
+            <div class="text-slate-400">Consolidation Storage Reduction</div>
+            <div class="text-xl font-bold text-amber-400 mt-1">${ev.consolidation_benchmark.storage_reduction_percent}%</div>
+            <div class="text-[11px] text-slate-500">${ev.consolidation_benchmark.initial_memories} → ${ev.consolidation_benchmark.final_active_memories} active</div>
+          </div>
+          <div class="bg-slate-950 border border-slate-800 rounded p-3">
+            <div class="text-slate-400">Token Usage Compression</div>
+            <div class="text-xl font-bold text-purple-400 mt-1">${ev.consolidation_benchmark.token_compression_ratio}x</div>
+            <div class="text-[11px] text-slate-500">${ev.consolidation_benchmark.raw_tokens} → ${ev.consolidation_benchmark.retrieved_tokens} tokens</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function refreshAll() {
+      loadStats();
+      loadGraph();
+      loadEvaluation();
+    }
+
+    refreshAll();
+  </script>
+</body>
+</html>

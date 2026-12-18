@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from typing import Any
+from memory_engine.kernel.ids import EntityId
 
 from memory_engine.kernel.models import MemoryType
 
@@ -19,6 +20,7 @@ class CandidateMemory:
     scope: str
     importance: float = 0.5
     confidence: float = 0.5
+    entity_ids: tuple[EntityId, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -48,6 +50,7 @@ class CandidateBuilder:
         memory_type: MemoryType = MemoryType.SEMANTIC,
         importance: float = 0.5,
         confidence: float = 0.7,
+        entity_ids: tuple[EntityId, ...] = (),
     ) -> CandidateMemory:
         """Create a candidate while preserving its source reference."""
 
@@ -59,6 +62,7 @@ class CandidateBuilder:
             scope=event.scope,
             importance=importance,
             confidence=confidence,
+            entity_ids=entity_ids,
             metadata={
                 **event.metadata,
                 "source_occurred_at": event.occurred_at.isoformat(),

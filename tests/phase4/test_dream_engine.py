@@ -518,7 +518,7 @@ def test_consolidation_marks_low_similarity_uncertain():
     assert result.decisions[0].requires_review is True
 
 
-def test_consolidation_proposes_relationship_for_review():
+def test_consolidation_marks_shared_entity_relationship_safe_to_persist():
     engine = ConsolidationDecisionEngine()
 
     discovery = DiscoveryResult(
@@ -537,7 +537,8 @@ def test_consolidation_proposes_relationship_for_review():
 
     decision = result.decisions[0]
     assert decision.action == JEVAction.CREATE_RELATION
-    assert decision.requires_review is True
+    assert decision.requires_review is False
+    assert decision.metadata["auto_persistable"] is True
     assert decision.metadata["mutation_applied"] is False
 
 
@@ -671,6 +672,50 @@ def test_orchestrator_does_not_mutate_canonical_memories(tmp_path):
     assert service.list_memories() == before
     assert execution.result.mutations_applied == 0
 
+
+def test_orchestrator_persists_discovered_relationship_in_graph(tmp_path):
+    from dataclasses import replace
+    from memory_engine.kernel.ids import EntityId
+    from memory_engine.storage.graph_index import GraphIndex
+
+    class QueryResult:
+        result_set = [["relationship-id"]]
+
+    class Graph:
+        def __init__(self):
+            self.queries = []
+
+        def query(self, query, params=None):
+            self.queries.append((query, params or {}))
+            return QueryResult()
+
+    queue = DreamQueue(tmp_path / "dream_queue.sqlite3")
+    service = PersistentMemoryService(
+        SQLiteMemoryRepository(tmp_path / "memories.sqlite3")
+    )
+    shared_entity = EntityId.new()
+    first = replace(make_candidate_memory("dream-related-first"), entity_ids=(shared_entity,))
+    second = replace(make_candidate_memory("dream-related-second"), entity_ids=(shared_entity,))
+    service.create(first)
+    service.create(second)
+    graph = Graph()
+    queue.enqueue(DreamJob())
+    orchestrator = DreamOrchestrator(
+        queue=queue,
+        memory_service=service,
+        graph_index=GraphIndex(graph=graph),
+    )
+
+    execution = orchestrator.run_next()
+
+    assert execution is not None
+    assert execution.result.discovered_relationships == 1
+    assert execution.result.mutations_applied == 1
+    query, params = graph.queries[0]
+    assert "MERGE (a)-[r:RELATED_TO" in query
+    assert params["status"] == "active"
+    assert params["relation_type"] == "shares_entity"
+
 def test_orchestrator_retries_transient_failure(
     tmp_path,
     monkeypatch,
@@ -791,4 +836,3 @@ def test_orchestrator_marks_job_failed_after_retry_limit(
     # No further attempt should be available.
     assert orchestrator.run_next() is None
 
-    

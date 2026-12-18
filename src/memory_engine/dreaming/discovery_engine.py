@@ -124,6 +124,8 @@ class MemoryDiscoveryEngine:
 
         for index, first in enumerate(eligible):
             for second in eligible[index + 1:]:
+                if first.scope != second.scope:
+                    continue
                 first_id = str(first.memory_id)
                 second_id = str(second.memory_id)
 

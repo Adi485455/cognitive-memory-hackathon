@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from threading import RLock
 
 from memory_engine.kernel.events import (
@@ -19,6 +20,7 @@ from memory_engine.storage.domain_event_store import DomainEventStore
 from memory_engine.storage.sqlite_memory_repository import (
     SQLiteMemoryRepository,
 )
+from memory_engine.storage.index_sync import IndexSynchronizer
 
 
 class PersistentMemoryService:
@@ -31,8 +33,10 @@ class PersistentMemoryService:
         ),
         manager: MemoryManager | None = None,
         event_store: DomainEventStore | None = None,
+        index_synchronizer: IndexSynchronizer | None = None,
     ) -> None:
         self.repository = repository
+        self.index_synchronizer = index_synchronizer
         self.manager = manager or MemoryManager()
         self._lock = RLock()
 
@@ -89,6 +93,60 @@ class PersistentMemoryService:
                 self.event_store.append(event)
 
             self.manager._memories[memory.memory_id] = memory
+
+            if self.index_synchronizer is not None:
+                try:
+                    self.index_synchronizer.sync_memory(memory)
+                except Exception:
+                 # Canonical persistence has already succeeded.
+                 # The durable outbox allows synchronization to be retried.
+                    pass
+
+            return memory
+
+    def create_superseding(
+        self,
+        memory: Memory,
+        superseded_memory_id: MemoryId,
+        *,
+        expected_version: int,
+    ) -> Memory:
+        """Persist a replacement and its prior-memory transition together."""
+        with self._lock:
+            current = self.repository.get(superseded_memory_id)
+            self._validate_version(current, expected_version)
+            temporary = MemoryManager()
+            temporary._memories[superseded_memory_id] = current
+            superseded = temporary.supersede(
+                superseded_memory_id,
+                expected_version=expected_version,
+            )
+            transition_event = temporary.list_events()[-1]
+            creation_event = self._new_event(memory, MemoryEventType.MEMORY_CREATED)
+
+            atomic_writer = getattr(self.repository, "create_superseding", None)
+            if atomic_writer is not None:
+                atomic_writer(
+                    memory,
+                    creation_event,
+                    superseded,
+                    transition_event,
+                    expected_version=expected_version,
+                )
+            else:
+                # Compatibility fallback for repositories without transactions.
+                self.create(memory)
+                self.supersede(superseded_memory_id, expected_version=expected_version)
+                return memory
+
+            self.manager._memories[memory.memory_id] = memory
+            self.manager._memories[superseded_memory_id] = superseded
+            if self.index_synchronizer is not None:
+                for changed in (memory, superseded):
+                    try:
+                        self.index_synchronizer.sync_memory(changed)
+                    except Exception:
+                        pass
             return memory
 
     def get(self, memory_id: MemoryId) -> Memory:
@@ -100,6 +158,43 @@ class PersistentMemoryService:
         """Return all canonical memories."""
         with self._lock:
             return self.repository.list_memories()
+
+    def record_dream_relationship(
+        self,
+        first_memory_id: str,
+        second_memory_id: str,
+        *,
+        relation_type: str,
+        confidence: float,
+        reason: str = "",
+    ) -> dict:
+        """Persist a Dream relation in canonical storage."""
+        writer = getattr(self.repository, "upsert_dream_relationship", None)
+        if writer is None:
+            raise RuntimeError("Canonical repository cannot store relationships")
+        relationship = writer(
+            first_memory_id,
+            second_memory_id,
+            relation_type=relation_type,
+            confidence=confidence,
+            reason=reason,
+        )
+        if self.index_synchronizer is not None:
+            try:
+                self.index_synchronizer.graph_index.upsert_memory_relationship(
+                    relationship["source_memory_id"],
+                    relationship["target_memory_id"],
+                    relation_type=relationship["relation_type"],
+                    confidence=relationship["confidence"],
+                    status=relationship["status"],
+                    reason=relationship["reason"],
+                    evidence_ids=relationship["evidence_ids"],
+                    relationship_id=relationship["relationship_id"],
+                )
+            except Exception:
+                # SQLite remains authoritative; reconcile() retries graph links.
+                pass
+        return relationship
 
     def update(
         self,
@@ -146,7 +241,56 @@ class PersistentMemoryService:
                 self.event_store.append(event)
 
             self.manager._memories[memory_id] = updated
+            if self.index_synchronizer is not None:
+                try:
+                    self.index_synchronizer.sync_memory(updated)
+                except Exception:
+                     pass
             return updated
+
+    def reinforce(
+        self,
+        memory_id: MemoryId,
+        *,
+        expected_version: int,
+        evidence_ids: tuple,
+        confidence: float | None = None,
+    ) -> Memory:
+        """Attach supporting evidence and record a reinforcement event."""
+        with self._lock:
+            current = self.repository.get(memory_id)
+            self._validate_version(current, expected_version)
+            temporary = MemoryManager()
+            temporary._memories[memory_id] = current
+            reinforced = temporary.update(
+                memory_id,
+                expected_version=expected_version,
+                evidence_ids=evidence_ids,
+                confidence=confidence,
+            )
+            event = replace(
+                temporary.list_events()[-1],
+                event_type=MemoryEventType.MEMORY_REINFORCED,
+            )
+            if self._sqlite_mode:
+                self.repository.update(
+                    reinforced,
+                    event,
+                    expected_version=expected_version,
+                )
+            else:
+                self.repository.update(
+                    reinforced,
+                    expected_version=expected_version,
+                )
+                self.event_store.append(event)
+            self.manager._memories[memory_id] = reinforced
+            if self.index_synchronizer is not None:
+                try:
+                    self.index_synchronizer.sync_memory(reinforced)
+                except Exception:
+                    pass
+            return reinforced
 
     def supersede(
         self,
@@ -219,6 +363,12 @@ class PersistentMemoryService:
                 self.event_store.append(event)
 
             self.manager._memories[memory_id] = updated
+
+            if self.index_synchronizer is not None:
+                try:
+                    self.index_synchronizer.sync_memory(updated)
+                except Exception:
+                    pass
             return updated
 
     @staticmethod

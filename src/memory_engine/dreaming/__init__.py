@@ -29,6 +29,7 @@ from memory_engine.dreaming.orchestrator import (
 from memory_engine.dreaming.result_store import DreamResultStore
 
 __all__ = [
+    "DreamWorker",
     "DreamConfig",
     "DreamEngine",
     "DreamJob",
@@ -47,3 +48,4 @@ __all__ = [
     "DreamOrchestrator",
     "DreamResultStore",
 ]
+from memory_engine.dreaming.worker import DreamWorker

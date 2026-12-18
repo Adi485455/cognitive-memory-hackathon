@@ -31,7 +31,10 @@ class ConsolidationResult:
             decision
             for decision in self.decisions
             if not decision.requires_review
-            and decision.action == JEVAction.IGNORE
+            and decision.action in {
+                JEVAction.IGNORE,
+                JEVAction.CREATE_RELATION,
+            }
         )
 
 
@@ -142,19 +145,23 @@ class ConsolidationDecisionEngine:
                     JEVDecision(
                         action=JEVAction.CREATE_RELATION,
                         reason=(
-                            "Potential relationship requires validation "
+                            "Shared canonical entity provides a deterministic "
+                            "basis for this relationship."
+                            if candidate.relation_type == "shares_entity"
+                            else "Potential relationship requires validation "
                             "before it is persisted."
                         ),
                         matched_memory_id=candidate.first_memory_id,
                         target_memory_ids=targets,
                         confidence=candidate.confidence,
-                        requires_review=True,
+                        requires_review=(candidate.relation_type != "shares_entity"),
                         metadata={
                             "source": "dream_engine",
                             "candidate_type": "relationship",
                             "relation_type": candidate.relation_type,
                             "discovery_reason": candidate.reason,
                             "mutation_applied": False,
+                            "auto_persistable": candidate.relation_type == "shares_entity",
                         },
                     )
                 )

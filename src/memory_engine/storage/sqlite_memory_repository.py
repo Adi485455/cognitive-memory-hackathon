@@ -19,6 +19,7 @@ from memory_engine.kernel.ids import (
     MemoryId,
 )
 from memory_engine.kernel.models import (
+    Entity,
     Memory,
     MemoryStatus,
     MemoryType,
@@ -70,6 +71,48 @@ class SQLiteMemoryRepository:
                 """
                 CREATE INDEX IF NOT EXISTS idx_events_memory
                 ON domain_events(memory_id, occurred_at)
+                """
+            )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS dream_relationships (
+                    relationship_id TEXT PRIMARY KEY,
+                    source_memory_id TEXT NOT NULL,
+                    target_memory_id TEXT NOT NULL,
+                    relation_type TEXT NOT NULL,
+                    confidence REAL NOT NULL,
+                    status TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    evidence_ids_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(source_memory_id) REFERENCES memories(memory_id),
+                    FOREIGN KEY(target_memory_id) REFERENCES memories(memory_id)
+                )
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS index_sync_jobs (
+                    memory_id TEXT PRIMARY KEY,
+                    requested_version INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS entities (
+                    entity_id TEXT PRIMARY KEY,
+                    scope TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    entity_type TEXT NOT NULL,
+                    record_json TEXT NOT NULL
+                )
                 """
             )
 
@@ -276,6 +319,7 @@ class SQLiteMemoryRepository:
                 )
 
                 self._insert_event(connection, event)
+                self._enqueue_index_sync(connection, memory)
                 connection.commit()
 
             except Exception:
@@ -283,6 +327,90 @@ class SQLiteMemoryRepository:
                 raise
 
         return memory
+
+    def create_superseding(
+        self,
+        memory: Memory,
+        creation_event: MemoryDomainEvent,
+        superseded: Memory,
+        transition_event: MemoryDomainEvent,
+        *,
+        expected_version: int,
+    ) -> tuple[Memory, Memory]:
+        """Atomically add a replacement and supersede its prior version."""
+        self._validate_event(memory, creation_event)
+        self._validate_event(superseded, transition_event)
+        if creation_event.event_type != MemoryEventType.MEMORY_CREATED:
+            raise ValueError("Replacement requires a MEMORY_CREATED event")
+        if transition_event.event_type != MemoryEventType.MEMORY_SUPERSEDED:
+            raise ValueError("Prior memory requires a superseded event")
+        if superseded.version != expected_version + 1 or superseded.status != MemoryStatus.SUPERSEDED:
+            raise ValueError("Invalid superseded memory version or status")
+
+        with self._lock, self._connect() as connection:
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT version, record_json FROM memories WHERE memory_id = ?",
+                    (str(superseded.memory_id),),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(f"Memory not found: {superseded.memory_id}")
+                if row["version"] != expected_version:
+                    raise MemoryVersionConflictError(
+                        f"Expected version {expected_version}; found {row['version']}"
+                    )
+                current = self._deserialize_memory(str(superseded.memory_id), row["record_json"])
+                if superseded.created_at != current.created_at:
+                    raise ValueError("created_at cannot change")
+
+                connection.execute(
+                    "INSERT INTO memories(memory_id, version, record_json) VALUES (?, ?, ?)",
+                    (str(memory.memory_id), memory.version, self._serialize_memory(memory)),
+                )
+                connection.execute(
+                    "UPDATE memories SET version = ?, record_json = ? WHERE memory_id = ?",
+                    (superseded.version, self._serialize_memory(superseded), str(superseded.memory_id)),
+                )
+                self._insert_event(connection, creation_event)
+                self._insert_event(connection, transition_event)
+                self._enqueue_index_sync(connection, memory)
+                self._enqueue_index_sync(connection, superseded)
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        return memory, superseded
+    @staticmethod
+    def _enqueue_index_sync(
+        connection: sqlite3.Connection,
+        memory: Memory,
+    ) -> None:
+        """Record the latest memory version requiring index synchronization."""
+        connection.execute(
+            """
+            INSERT INTO index_sync_jobs (
+                memory_id,
+                requested_version,
+                attempts,
+                last_error,
+                updated_at
+            )
+            VALUES (?, ?, 0, NULL, ?)
+            ON CONFLICT(memory_id) DO UPDATE SET
+                requested_version = excluded.requested_version,
+                attempts = 0,
+                last_error = NULL,
+                updated_at = excluded.updated_at
+            """,
+            (
+                str(memory.memory_id),
+                memory.version,
+                memory.updated_at.isoformat(),
+            ),
+        )
+
+
 
     def update(
         self,
@@ -344,6 +472,7 @@ class SQLiteMemoryRepository:
                 )
 
                 self._insert_event(connection, event)
+                self._enqueue_index_sync(connection, memory)
                 connection.commit()
 
             except Exception:
@@ -439,6 +568,7 @@ class SQLiteMemoryRepository:
                 )
 
                 self._insert_event(connection, event)
+                self._enqueue_index_sync(connection, memory)
                 connection.commit()
 
             except Exception:
@@ -552,3 +682,230 @@ class SQLiteMemoryRepository:
             self._deserialize_event(row["record_json"])
             for row in rows
         )
+
+    def upsert_dream_relationship(
+        self,
+        first_memory_id: str,
+        second_memory_id: str,
+        *,
+        relation_type: str,
+        confidence: float,
+        reason: str = "",
+    ) -> dict:
+        """Persist a provenance-linked Dream relationship canonically."""
+        from uuid import NAMESPACE_URL, uuid5
+
+        if first_memory_id == second_memory_id:
+            raise ValueError("A memory cannot relate to itself")
+        if not 0.0 <= confidence <= 1.0:
+            raise ValueError("confidence must be between 0 and 1")
+        relation = relation_type.strip().lower()
+        if not relation or not relation.replace("_", "").isalnum():
+            raise ValueError("Invalid relationship type")
+        first_id, second_id = sorted((first_memory_id, second_memory_id))
+        relationship_id = str(uuid5(
+            NAMESPACE_URL,
+            f"cognitive-memory:{first_id}:{second_id}:{relation}",
+        ))
+        now = datetime.now().astimezone().isoformat()
+
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT memory_id, record_json FROM memories WHERE memory_id IN (?, ?)",
+                (first_id, second_id),
+            ).fetchall()
+            if len(rows) != 2:
+                raise KeyError("Relationship memory endpoint is missing")
+            memories = {
+                row["memory_id"]: self._deserialize_memory(
+                    row["memory_id"], row["record_json"]
+                )
+                for row in rows
+            }
+            first, second = memories[first_id], memories[second_id]
+            if first.status != MemoryStatus.ACTIVE or second.status != MemoryStatus.ACTIVE:
+                raise ValueError("Dream relationships require active memories")
+            if first.scope != second.scope:
+                raise ValueError("Dream relationships cannot cross scopes")
+            evidence_ids = sorted({
+                str(evidence_id)
+                for memory in (first, second)
+                for evidence_id in memory.evidence_ids
+            })
+            connection.execute(
+                """
+                INSERT INTO dream_relationships (
+                    relationship_id, source_memory_id, target_memory_id,
+                    relation_type, confidence, status, reason, evidence_ids_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
+                ON CONFLICT(relationship_id) DO UPDATE SET
+                    confidence = excluded.confidence,
+                    status = excluded.status,
+                    reason = excluded.reason,
+                    evidence_ids_json = excluded.evidence_ids_json,
+                    updated_at = excluded.updated_at
+                """,
+                (relationship_id, first_id, second_id, relation, confidence,
+                 reason, json.dumps(evidence_ids), now, now),
+            )
+            connection.commit()
+
+        return {
+            "relationship_id": relationship_id,
+            "source_memory_id": first_id,
+            "target_memory_id": second_id,
+            "relation_type": relation,
+            "confidence": confidence,
+            "status": "active",
+            "reason": reason,
+            "evidence_ids": evidence_ids,
+        }
+
+    def list_dream_relationships(self) -> tuple[dict, ...]:
+        """Return canonical Dream relationships for graph reconstruction."""
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM dream_relationships ORDER BY relationship_id"
+            ).fetchall()
+        return tuple({
+            "relationship_id": row["relationship_id"],
+            "source_memory_id": row["source_memory_id"],
+            "target_memory_id": row["target_memory_id"],
+            "relation_type": row["relation_type"],
+            "confidence": row["confidence"],
+            "status": row["status"],
+            "reason": row["reason"],
+            "evidence_ids": json.loads(row["evidence_ids_json"]),
+        } for row in rows)
+
+    def list_pending_index_sync_jobs(self) -> tuple[dict, ...]:
+        """Return every outstanding index synchronization job."""
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT memory_id, requested_version, attempts,
+                       last_error, updated_at
+                FROM index_sync_jobs
+                ORDER BY updated_at, memory_id
+                """
+            ).fetchall()
+        return tuple(dict(row) for row in rows)
+
+    def list_retryable_index_sync_jobs(self) -> tuple[dict, ...]:
+        """Return outstanding jobs whose bounded retry delay has elapsed."""
+        now = datetime.now().astimezone()
+        retryable = []
+        for row in self.list_pending_index_sync_jobs():
+            delay = min(2 ** min(int(row["attempts"]), 8), 300)
+            try:
+                updated_at = datetime.fromisoformat(row["updated_at"])
+                if updated_at.tzinfo is None:
+                    updated_at = updated_at.replace(tzinfo=now.tzinfo)
+            except (TypeError, ValueError):
+                updated_at = now
+            if (now - updated_at).total_seconds() >= delay:
+                retryable.append(row)
+        return tuple(retryable)
+
+    def mark_index_sync_failure(
+        self,
+        memory_id: str,
+        requested_version: int,
+        error: str,
+    ) -> None:
+        """Record a failed attempt without overwriting a newer job."""
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE index_sync_jobs
+                SET attempts = attempts + 1,
+                    last_error = ?,
+                    updated_at = ?
+                WHERE memory_id = ?
+                  AND requested_version = ?
+                """,
+                (
+                    error,
+                    datetime.now().astimezone().isoformat(),
+                    memory_id,
+                    requested_version,
+                ),
+            )
+
+    def mark_index_sync_success(
+        self,
+        memory_id: str,
+        requested_version: int,
+    ) -> None:
+        """Remove a job only if its requested version still matches."""
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                DELETE FROM index_sync_jobs
+                WHERE memory_id = ?
+                  AND requested_version = ?
+                """,
+                (memory_id, requested_version),
+            )
+
+    def upsert_entity(self, entity: Entity) -> Entity:
+        """Persist or update a canonical entity record."""
+        payload = json.dumps(
+            {
+                "entity_id": str(entity.entity_id),
+                "name": entity.name,
+                "entity_type": entity.entity_type,
+                "scope": entity.scope,
+                "aliases": list(entity.aliases),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO entities(entity_id, scope, name, entity_type, record_json)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(entity_id) DO UPDATE SET
+                    scope = excluded.scope,
+                    name = excluded.name,
+                    entity_type = excluded.entity_type,
+                    record_json = excluded.record_json
+                """,
+                (
+                    str(entity.entity_id),
+                    entity.scope,
+                    entity.name,
+                    entity.entity_type,
+                    payload,
+                ),
+            )
+            connection.commit()
+        return entity
+
+    def list_entities(self, scope: str | None = None) -> tuple[Entity, ...]:
+        """List persisted entities, optionally filtered by scope."""
+        with self._lock, self._connect() as connection:
+            if scope is None:
+                rows = connection.execute(
+                    "SELECT record_json FROM entities ORDER BY name"
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT record_json FROM entities WHERE scope = ? ORDER BY name",
+                    (scope,),
+                ).fetchall()
+        entities = []
+        for row in rows:
+            data = json.loads(row["record_json"])
+            entities.append(
+                Entity(
+                    entity_id=EntityId(value=data["entity_id"]),
+                    name=data["name"],
+                    entity_type=data["entity_type"],
+                    scope=data.get("scope", "user"),
+                    aliases=tuple(data.get("aliases", ())),
+                )
+            )
+        return tuple(entities)

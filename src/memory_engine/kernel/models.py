@@ -25,6 +25,7 @@ class MemoryType(str, Enum):
     PROCEDURAL = "procedural"
     PREFERENCE = "preference"
     TEMPORAL = "temporal"
+    REFLECTIVE = "reflective"
 
 
 @dataclass(frozen=True, slots=True)

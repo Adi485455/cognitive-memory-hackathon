@@ -26,6 +26,9 @@ from memory_engine.dreaming.queue import DreamQueue
 from memory_engine.storage.persistent_memory_service import (
     PersistentMemoryService,
 )
+from memory_engine.storage.index_sync import MemoryGraphIndex
+from memory_engine.kernel.ids import MemoryId
+from memory_engine.kernel.models import MemoryStatus
 from memory_engine.dreaming.result_store import DreamResultStore
 from memory_engine.dreaming.serialization import (
     dream_execution_from_dict,
@@ -60,6 +63,8 @@ class DreamOrchestrator:
         discovery_engine: MemoryDiscoveryEngine | None = None,
         consolidation_engine: ConsolidationDecisionEngine | None = None,
         result_store: DreamResultStore | None = None,
+        graph_index: MemoryGraphIndex | None = None,
+        auto_consolidate_duplicates: bool = False,
     ) -> None:
         self.queue = queue
         self.memory_service = memory_service
@@ -69,9 +74,14 @@ class DreamOrchestrator:
             discovery_engine or MemoryDiscoveryEngine()
         )
         self.consolidation_engine = (
-            consolidation_engine or ConsolidationDecisionEngine()
+            consolidation_engine
+            or ConsolidationDecisionEngine(
+                minimum_duplicate_similarity=0.85 if auto_consolidate_duplicates else 0.95
+            )
         )
         self.result_store = result_store
+        self.graph_index = graph_index
+        self.auto_consolidate_duplicates = auto_consolidate_duplicates
 
     def run_next(self) -> DreamExecution | None:
         """Execute the oldest pending job.
@@ -103,6 +113,97 @@ class DreamOrchestrator:
 
         consolidation = self.consolidation_engine.evaluate(discovery)
 
+        relationships_persisted = 0
+        auto_merge = self.auto_consolidate_duplicates or (
+            "auto_consolidate" in running.trigger_event_ids
+        )
+        for decision in consolidation.decisions:
+            if (
+                auto_merge
+                and decision.action.value == "merge"
+                and decision.confidence >= 0.85
+                and len(decision.target_memory_ids) == 2
+            ):
+                primary_id, dup_id = decision.target_memory_ids
+                try:
+                    primary = self.memory_service.get(MemoryId(value=primary_id))
+                    duplicate = self.memory_service.get(MemoryId(value=dup_id))
+                except (KeyError, ValueError):
+                    continue
+                if (
+                    primary.status != MemoryStatus.ACTIVE
+                    or duplicate.status != MemoryStatus.ACTIVE
+                    or primary.scope != duplicate.scope
+                ):
+                    continue
+                merged_evidence = tuple(
+                    dict.fromkeys((*primary.evidence_ids, *duplicate.evidence_ids))
+                )
+                self.memory_service.reinforce(
+                    primary.memory_id,
+                    expected_version=primary.version,
+                    evidence_ids=merged_evidence,
+                    confidence=max(primary.confidence, duplicate.confidence),
+                )
+                self.memory_service.archive(
+                    duplicate.memory_id,
+                    expected_version=duplicate.version,
+                )
+                relationships_persisted += 1
+                decision.metadata["mutation_applied"] = True
+                continue
+
+            if (
+                decision.action.value != "create_relation"
+                or decision.requires_review
+                or not decision.metadata.get("auto_persistable")
+                or self.graph_index is None
+            ):
+                continue
+            first_id, second_id = decision.target_memory_ids
+            try:
+                first = self.memory_service.get(MemoryId(value=first_id))
+                second = self.memory_service.get(MemoryId(value=second_id))
+            except (KeyError, ValueError):
+                continue
+            if (
+                first.status != MemoryStatus.ACTIVE
+                or second.status != MemoryStatus.ACTIVE
+                or first.scope != second.scope
+            ):
+                continue
+            reason = decision.metadata.get("discovery_reason", "")
+            try:
+                relationship = self.memory_service.record_dream_relationship(
+                    first_id,
+                    second_id,
+                    relation_type=decision.metadata["relation_type"],
+                    confidence=decision.confidence,
+                    reason=reason,
+                )
+            except RuntimeError:
+                # Compatibility for non-SQLite test and prototype repositories.
+                relationship = {
+                    "relationship_id": None,
+                    "evidence_ids": sorted({
+                        str(evidence_id)
+                        for memory in (first, second)
+                        for evidence_id in memory.evidence_ids
+                    }),
+                }
+            self.graph_index.upsert_memory_relationship(
+                first_id,
+                second_id,
+                relation_type=decision.metadata["relation_type"],
+                confidence=decision.confidence,
+                status="active",
+                reason=reason,
+                evidence_ids=relationship["evidence_ids"],
+                relationship_id=relationship["relationship_id"],
+            )
+            relationships_persisted += 1
+            decision.metadata["mutation_applied"] = True
+
         completed_at = datetime.now(timezone.utc)
         started_at = running.started_at or running.created_at
 
@@ -118,7 +219,7 @@ class DreamOrchestrator:
             conflict_candidates=len(
                 discovery.conflict_candidates
             ),
-            mutations_applied=0,
+            mutations_applied=relationships_persisted,
             warnings=discovery.warnings,
             started_at=started_at,
             completed_at=completed_at,
