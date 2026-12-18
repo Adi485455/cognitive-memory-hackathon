@@ -424,13 +424,15 @@ class SQLiteMemoryRepository:
                 requested_version,
                 attempts,
                 last_error,
-                updated_at
+                updated_at,
+                status
             )
-            VALUES (?, ?, 0, NULL, ?)
+            VALUES (?, ?, 0, NULL, ?, 'pending')
             ON CONFLICT(memory_id) DO UPDATE SET
                 requested_version = excluded.requested_version,
                 attempts = 0,
                 last_error = NULL,
+                status = 'pending',
                 updated_at = excluded.updated_at
             """,
             (
@@ -843,17 +845,40 @@ class SQLiteMemoryRepository:
         } for row in rows)
 
     def list_pending_index_sync_jobs(self) -> tuple[dict, ...]:
-        """Return every outstanding index synchronization job."""
+        """Return every outstanding pending index synchronization job."""
         with self._lock, self._connect() as connection:
             rows = connection.execute(
                 """
                 SELECT memory_id, requested_version, attempts,
-                       last_error, updated_at
+                       last_error, updated_at, status
                 FROM index_sync_jobs
+                WHERE status = 'pending'
                 ORDER BY updated_at, memory_id
                 """
             ).fetchall()
         return tuple(dict(row) for row in rows)
+
+    def list_dead_letter_index_sync_jobs(self) -> tuple[dict, ...]:
+        """Return index synchronization jobs that exhausted max attempts."""
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT memory_id, requested_version, attempts,
+                       last_error, updated_at, status
+                FROM index_sync_jobs
+                WHERE status = 'dead_letter'
+                ORDER BY updated_at, memory_id
+                """
+            ).fetchall()
+        return tuple(dict(row) for row in rows)
+
+    def dead_letter_count(self) -> int:
+        """Return count of dead-lettered index sync jobs."""
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) FROM index_sync_jobs WHERE status = 'dead_letter'"
+            ).fetchone()
+        return int(row[0]) if row else 0
 
     def list_retryable_index_sync_jobs(self) -> tuple[dict, ...]:
         """Return outstanding jobs whose bounded retry delay has elapsed."""
@@ -877,24 +902,43 @@ class SQLiteMemoryRepository:
         requested_version: int,
         error: str,
     ) -> None:
-        """Record a failed attempt without overwriting a newer job."""
+        """Record a failed attempt and dead-letter poison jobs at max attempts."""
+        import logging
+        import os
+
+        max_attempts = max(1, int(os.getenv("MEMORY_INDEX_SYNC_MAX_ATTEMPTS", "10")))
         with self._lock, self._connect() as connection:
             connection.execute(
                 """
                 UPDATE index_sync_jobs
                 SET attempts = attempts + 1,
                     last_error = ?,
-                    updated_at = ?
+                    updated_at = ?,
+                    status = CASE
+                        WHEN attempts + 1 >= ? THEN 'dead_letter'
+                        ELSE 'pending'
+                    END
                 WHERE memory_id = ?
                   AND requested_version = ?
                 """,
                 (
                     error,
                     datetime.now().astimezone().isoformat(),
+                    max_attempts,
                     memory_id,
                     requested_version,
                 ),
             )
+            row = connection.execute(
+                "SELECT status, attempts FROM index_sync_jobs WHERE memory_id = ?",
+                (memory_id,),
+            ).fetchone()
+            if row and row["status"] == "dead_letter":
+                logging.getLogger(__name__).error(
+                    "Index sync job moved to dead_letter: memory_id=%s attempts=%s",
+                    memory_id,
+                    row["attempts"],
+                )
 
     def mark_index_sync_success(
         self,

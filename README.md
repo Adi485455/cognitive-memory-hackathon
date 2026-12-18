@@ -125,6 +125,12 @@ docker compose up --build
 | Variable | Default | Description |
 |---|---|---|
 | `MEMORY_DATA_DIR` | `.memory_data` | Base directory for SQLite DBs, evidence registry, object store, and embedded Qdrant |
+| `MEMORY_SQLITE_SYNCHRONOUS` | `NORMAL` | SQLite WAL durability mode (`NORMAL` or `FULL`) |
+| `MEMORY_SQLITE_BUSY_TIMEOUT_MS` | `5000` | SQLite lock wait timeout in milliseconds |
+| `MEMORY_SQLITE_INTEGRITY_CHECK` | `true` | Run `PRAGMA integrity_check` on file-backed SQLite startup |
+| `MEMORY_IDEMPOTENCY_TTL_SECONDS` | `86400` | TTL for `Idempotency-Key` response replay on `POST`/`PATCH`/`DELETE` |
+| `MEMORY_INDEX_SYNC_MAX_ATTEMPTS` | `10` | Max outbox retry attempts before moving job to `dead_letter` |
+| `MEMORY_DREAM_LEASE_SECONDS` | `300` | Lease timeout before stuck `RUNNING` Dream jobs are reaped |
 | `MEMORY_INDEXING_ENABLED` | `false` | Enable Qdrant + Graph indexing and background `IndexSyncWorker` / `DreamWorker` |
 | `MEMORY_INDEX_BACKEND` | `external` | `external` (Qdrant + FalkorDB) or `embedded` (local Qdrant + `EmbeddedGraphIndex`) |
 | `QDRANT_URL` | `http://127.0.0.1:6333` | Qdrant server URL in `external` mode |
