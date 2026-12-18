@@ -26,6 +26,7 @@ from memory_engine.kernel.models import (
     MemoryType,
 )
 from memory_engine.storage.canonical_repository import (
+    DuplicateMemoryError,
     MemoryVersionConflictError,
 )
 from memory_engine.storage.migrations import (
@@ -268,6 +269,18 @@ class SQLiteMemoryRepository:
                 self._enqueue_index_sync(connection, memory)
                 connection.commit()
 
+            except sqlite3.IntegrityError as exc:
+                connection.rollback()
+                if "memories.scope, memories.normalized_hash" in str(exc) or "idx_memories_active_dedup" in str(exc):
+                    existing = connection.execute(
+                        "SELECT memory_id FROM memories WHERE scope = ? AND status = 'active' AND normalized_hash = ?",
+                        (memory.scope, normalize_content_hash(memory.content)),
+                    ).fetchone()
+                    raise DuplicateMemoryError(
+                        "An equivalent active memory already exists.",
+                        existing_memory_id=existing["memory_id"] if existing else None,
+                    ) from exc
+                raise
             except Exception:
                 connection.rollback()
                 raise
@@ -498,6 +511,18 @@ class SQLiteMemoryRepository:
                 self._enqueue_index_sync(connection, memory)
                 connection.commit()
 
+            except sqlite3.IntegrityError as exc:
+                connection.rollback()
+                if "memories.scope, memories.normalized_hash" in str(exc) or "idx_memories_active_dedup" in str(exc):
+                    existing = connection.execute(
+                        "SELECT memory_id FROM memories WHERE scope = ? AND status = 'active' AND normalized_hash = ?",
+                        (memory.scope, normalize_content_hash(memory.content)),
+                    ).fetchone()
+                    raise DuplicateMemoryError(
+                        "An equivalent active memory already exists.",
+                        existing_memory_id=existing["memory_id"] if existing else None,
+                    ) from exc
+                raise
             except Exception:
                 connection.rollback()
                 raise
@@ -597,6 +622,18 @@ class SQLiteMemoryRepository:
                 self._enqueue_index_sync(connection, memory)
                 connection.commit()
 
+            except sqlite3.IntegrityError as exc:
+                connection.rollback()
+                if "memories.scope, memories.normalized_hash" in str(exc) or "idx_memories_active_dedup" in str(exc):
+                    existing = connection.execute(
+                        "SELECT memory_id FROM memories WHERE scope = ? AND status = 'active' AND normalized_hash = ?",
+                        (memory.scope, normalize_content_hash(memory.content)),
+                    ).fetchone()
+                    raise DuplicateMemoryError(
+                        "An equivalent active memory already exists.",
+                        existing_memory_id=existing["memory_id"] if existing else None,
+                    ) from exc
+                raise
             except Exception:
                 connection.rollback()
                 raise

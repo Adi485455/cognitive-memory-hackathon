@@ -14,6 +14,7 @@ from memory_engine.formation.extractor import (
 from memory_engine.formation.ingestion import ExperienceIngestor
 from memory_engine.kernel.ids import EntityId, MemoryId
 from memory_engine.kernel.models import Entity, Memory, MemoryStatus
+from memory_engine.storage.canonical_repository import DuplicateMemoryError
 from memory_engine.storage.evidence_registry import EvidenceRegistry
 from memory_engine.storage.persistent_memory_service import (
     PersistentMemoryService,
@@ -295,15 +296,25 @@ class MemoryOrchestrator:
             },
         )
 
-        if primary is not None and decision.action == JEVAction.SUPERSEDE:
-            stored_memory = self.memory_service.create_superseding(
-                memory,
-                primary.memory_id,
-                expected_version=primary.version,
-                evidence=atomic_ev,
+        try:
+            if primary is not None and decision.action == JEVAction.SUPERSEDE:
+                stored_memory = self.memory_service.create_superseding(
+                    memory,
+                    primary.memory_id,
+                    expected_version=primary.version,
+                    evidence=atomic_ev,
+                )
+            else:
+                stored_memory = self.memory_service.create(memory, evidence=atomic_ev)
+        except DuplicateMemoryError:
+            return OrchestrationResult(
+                event_id=event.event_id,
+                action=JEVAction.IGNORE.value,
+                reason="An equivalent active memory already exists.",
+                confidence=1.0,
+                requires_review=False,
+                extracted_entities=extracted_entities,
             )
-        else:
-            stored_memory = self.memory_service.create(memory, evidence=atomic_ev)
 
         if decision.action == JEVAction.CREATE_RELATION:
             for target in targets:
