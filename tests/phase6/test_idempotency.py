@@ -75,3 +75,57 @@ def test_idempotency_replay_and_payload_mismatch(idem_client):
     assert d2.status_code == 200
     assert d2.headers.get("Idempotency-Replayed") == "true"
     assert d2.json()["status"] == "archived"
+
+
+def test_idempotency_scoped_by_api_key_no_cross_key_leak(idem_client, monkeypatch):
+    client, service = idem_client
+    monkeypatch.setenv("MEMORY_API_KEYS", "tenant-a-key,tenant-b-key")
+    payload = {"content": "Tenant A secret fact", "source": "test", "scope": "user"}
+
+    r_a = client.post(
+        "/v1/memories",
+        json=payload,
+        headers={"X-API-Key": "tenant-a-key", "Idempotency-Key": "shared-k"},
+    )
+    assert r_a.status_code == 201
+
+    # Different API key using same Idempotency-Key + same path must NOT replay tenant A's response
+    r_b = client.post(
+        "/v1/memories",
+        json={"content": "Tenant B own fact", "source": "test", "scope": "user"},
+        headers={"X-API-Key": "tenant-b-key", "Idempotency-Key": "shared-k"},
+    )
+    assert r_b.status_code == 201
+    assert "Idempotency-Replayed" not in r_b.headers
+    assert r_b.json()["memory_id"] != r_a.json()["memory_id"]
+
+
+def test_idempotency_in_progress_returns_409_and_5xx_or_oversized_not_cached(idem_client, monkeypatch):
+    client, service = idem_client
+    repo = service.repository
+
+    # Simulate an in-progress request holding the key
+    import hashlib, json
+    payload = {"content": "In progress test", "source": "test", "scope": "user"}
+    req_hash = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+    repo.claim_idempotency_key("anonymous", "busy-k", "POST", "/v1/memories", request_hash=req_hash, ttl_seconds=60)
+    r_busy = client.post("/v1/memories", json=payload, headers={"Idempotency-Key": "busy-k"})
+    assert r_busy.status_code == 409
+
+    # 5xx responses must NOT be cached (e.g. /v1/chat without GEMINI_API_KEY -> 503)
+    monkeypatch.setenv("MEMORY_CHAT_PROVIDER", "gemini")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    r_503 = client.post("/v1/chat", json={"message": "hi"}, headers={"Idempotency-Key": "err-k"})
+    assert r_503.status_code == 503
+    assert repo.claim_idempotency_key("anonymous", "err-k", "POST", "/v1/chat", request_hash="any", ttl_seconds=60)["state"] == "claimed"
+    repo.release_idempotency_key("anonymous", "err-k", "POST", "/v1/chat")
+
+    # Oversized response (> cap) must NOT be cached
+    monkeypatch.setenv("MEMORY_IDEMPOTENCY_MAX_RESPONSE_BYTES", "64")
+    r_big = client.post(
+        "/v1/memories",
+        json={"content": "Oversized response test content", "source": "test", "scope": "user"},
+        headers={"Idempotency-Key": "big-k"},
+    )
+    assert r_big.status_code == 201
+    assert repo.claim_idempotency_key("anonymous", "big-k", "POST", "/v1/memories", request_hash="any", ttl_seconds=60)["state"] == "claimed"

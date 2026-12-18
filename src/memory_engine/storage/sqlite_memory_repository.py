@@ -1017,70 +1017,129 @@ class SQLiteMemoryRepository:
             )
         return tuple(entities)
 
-    def get_idempotency_record(
+    def claim_idempotency_key(
         self,
-        idempotency_key: str,
-        method: str,
-        path: str,
-    ) -> dict[str, Any] | None:
-        """Return a non-expired idempotency record if present."""
-        now_iso = datetime.now(timezone.utc).isoformat()
-        with self._lock, self._connect() as connection:
-            connection.execute(
-                "DELETE FROM idempotency_keys WHERE expires_at <= ?",
-                (now_iso,),
-            )
-            row = connection.execute(
-                """
-                SELECT request_hash, status_code, response_json
-                FROM idempotency_keys
-                WHERE idempotency_key = ? AND method = ? AND path = ?
-                """,
-                (idempotency_key, method, path),
-            ).fetchone()
-            connection.commit()
-        return dict(row) if row is not None else None
-
-    def save_idempotency_record(
-        self,
+        principal_id: str,
         idempotency_key: str,
         method: str,
         path: str,
         *,
         request_hash: str,
+        ttl_seconds: int,
+    ) -> dict[str, Any]:
+        """Atomically claim an idempotency key or return its current state."""
+        from datetime import timedelta
+
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        expires_iso = (now + timedelta(seconds=ttl_seconds)).isoformat()
+
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                connection.execute(
+                    "DELETE FROM idempotency_keys WHERE expires_at <= ?",
+                    (now_iso,),
+                )
+                row = connection.execute(
+                    """
+                    SELECT request_hash, status, status_code, response_json
+                    FROM idempotency_keys
+                    WHERE principal_id = ? AND method = ? AND path = ? AND idempotency_key = ?
+                    """,
+                    (principal_id, method, path, idempotency_key),
+                ).fetchone()
+
+                if row is not None:
+                    connection.commit()
+                    if row["status"] == "in_progress":
+                        return {"state": "in_progress"}
+                    if row["request_hash"] != request_hash:
+                        return {"state": "mismatch"}
+                    return {
+                        "state": "completed",
+                        "status_code": int(row["status_code"]),
+                        "response_json": row["response_json"],
+                    }
+
+                connection.execute(
+                    """
+                    INSERT INTO idempotency_keys(
+                        principal_id, idempotency_key, method, path,
+                        request_hash, status, status_code, response_json,
+                        created_at, expires_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, 'in_progress', 0, '', ?, ?)
+                    """,
+                    (
+                        principal_id,
+                        idempotency_key,
+                        method,
+                        path,
+                        request_hash,
+                        now_iso,
+                        expires_iso,
+                    ),
+                )
+                connection.commit()
+                return {"state": "claimed"}
+            except Exception:
+                connection.rollback()
+                raise
+
+    def complete_idempotency_key(
+        self,
+        principal_id: str,
+        idempotency_key: str,
+        method: str,
+        path: str,
+        *,
         status_code: int,
         response_json: str,
         ttl_seconds: int,
     ) -> None:
-        """Persist an idempotency response with bounded TTL."""
+        """Mark an in-progress idempotency key completed with its cached response."""
         from datetime import timedelta
 
         now = datetime.now(timezone.utc)
-        expires = now + timedelta(seconds=ttl_seconds)
+        expires_iso = (now + timedelta(seconds=ttl_seconds)).isoformat()
         with self._lock, self._connect() as connection:
             connection.execute(
                 """
-                INSERT INTO idempotency_keys(
-                    idempotency_key, method, path, request_hash,
-                    status_code, response_json, created_at, expires_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(idempotency_key, method, path) DO UPDATE SET
-                    request_hash = excluded.request_hash,
-                    status_code = excluded.status_code,
-                    response_json = excluded.response_json,
-                    created_at = excluded.created_at,
-                    expires_at = excluded.expires_at
+                UPDATE idempotency_keys
+                SET status = 'completed',
+                    status_code = ?,
+                    response_json = ?,
+                    expires_at = ?
+                WHERE principal_id = ? AND method = ? AND path = ? AND idempotency_key = ?
                 """,
                 (
-                    idempotency_key,
-                    method,
-                    path,
-                    request_hash,
                     status_code,
                     response_json,
-                    now.isoformat(),
-                    expires.isoformat(),
+                    expires_iso,
+                    principal_id,
+                    method,
+                    path,
+                    idempotency_key,
                 ),
+            )
+            connection.commit()
+
+    def release_idempotency_key(
+        self,
+        principal_id: str,
+        idempotency_key: str,
+        method: str,
+        path: str,
+    ) -> None:
+        """Remove an in-progress idempotency key on 5xx, oversized body, or failure."""
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                DELETE FROM idempotency_keys
+                WHERE principal_id = ? AND method = ? AND path = ? AND idempotency_key = ?
+                  AND status = 'in_progress'
+                """,
+                (principal_id, method, path, idempotency_key),
             )
             connection.commit()

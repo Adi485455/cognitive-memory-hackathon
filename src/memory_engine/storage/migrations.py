@@ -8,7 +8,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-LATEST_SCHEMA_VERSION = 2
+LATEST_SCHEMA_VERSION = 3
 
 
 def normalize_content_hash(content: str) -> str:
@@ -84,6 +84,10 @@ def run_migrations(connection: sqlite3.Connection, *, check_integrity: bool = Fa
     if current_version < 2:
         _apply_v2(connection)
         _record_migration(connection, 2, "atomic_evidence_dedup_idempotency_and_indexes")
+
+    if current_version < 3:
+        _apply_v3(connection)
+        _record_migration(connection, 3, "scoped_in_progress_idempotency")
 
     return LATEST_SCHEMA_VERSION
 
@@ -255,5 +259,31 @@ def _apply_v2(connection: sqlite3.Connection) -> None:
         )
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_index_sync_status ON index_sync_jobs(status, updated_at)"
+    )
+    connection.commit()
+
+
+def _apply_v3(connection: sqlite3.Connection) -> None:
+    """Rebuild idempotency_keys with principal_id scoping and in_progress state."""
+    connection.execute("DROP TABLE IF EXISTS idempotency_keys")
+    connection.execute(
+        """
+        CREATE TABLE idempotency_keys (
+            principal_id TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            method TEXT NOT NULL,
+            path TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'in_progress',
+            status_code INTEGER NOT NULL DEFAULT 0,
+            response_json TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            PRIMARY KEY (principal_id, method, path, idempotency_key)
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_keys(expires_at)"
     )
     connection.commit()

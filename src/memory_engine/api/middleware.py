@@ -123,10 +123,24 @@ def configured_idempotency_ttl_seconds() -> int:
     return value
 
 
+def configured_idempotency_max_response_bytes() -> int:
+    value = int(os.getenv("MEMORY_IDEMPOTENCY_MAX_RESPONSE_BYTES", "1048576"))
+    if value < 64:
+        raise ValueError("MEMORY_IDEMPOTENCY_MAX_RESPONSE_BYTES must be at least 64.")
+    return value
+
+
 class IdempotencyMiddleware(BaseHTTPMiddleware):
     """Persist and replay Idempotency-Key responses for POST/PATCH/DELETE writes."""
 
     WRITE_METHODS = frozenset({"POST", "PATCH", "DELETE"})
+
+    @staticmethod
+    def _principal_id(request: Request) -> str:
+        api_key = request.headers.get("X-API-Key", "").strip()
+        if api_key:
+            return f"key:{hashlib.sha256(api_key.encode('utf-8')).hexdigest()[:16]}"
+        return "anonymous"
 
     async def dispatch(self, request: Request, call_next):
         if request.method not in self.WRITE_METHODS:
@@ -138,48 +152,72 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
 
         from memory_engine.api.dependencies import get_memory_service
 
-        # Respect dependency overrides in tests if configured on the FastAPI app.
         override = request.app.dependency_overrides.get(get_memory_service)
         service = override() if override is not None else get_memory_service()
         repo = getattr(service, "repository", None)
-        get_rec = getattr(repo, "get_idempotency_record", None)
-        save_rec = getattr(repo, "save_idempotency_record", None)
-        if get_rec is None or save_rec is None:
+        claim_fn = getattr(repo, "claim_idempotency_key", None)
+        complete_fn = getattr(repo, "complete_idempotency_key", None)
+        release_fn = getattr(repo, "release_idempotency_key", None)
+        if claim_fn is None or complete_fn is None or release_fn is None:
             return await call_next(request)
 
         body_bytes = await request.body()
         req_hash = hashlib.sha256(body_bytes).hexdigest()
         path = request.url.path
+        principal = self._principal_id(request)
+        ttl_seconds = configured_idempotency_ttl_seconds()
 
-        existing = get_rec(key, request.method, path)
-        if existing is not None:
-            if existing["request_hash"] != req_hash:
-                return JSONResponse(
-                    status_code=422,
-                    content={"detail": "Idempotency-Key reused with a different request payload"},
-                )
+        claim = claim_fn(
+            principal,
+            key,
+            request.method,
+            path,
+            request_hash=req_hash,
+            ttl_seconds=ttl_seconds,
+        )
+        state = claim["state"]
+        if state == "in_progress":
             return JSONResponse(
-                status_code=int(existing["status_code"]),
-                content=json.loads(existing["response_json"]),
+                status_code=409,
+                content={"detail": "Request with this Idempotency-Key is already in progress"},
+            )
+        if state == "mismatch":
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "Idempotency-Key reused with a different request payload"},
+            )
+        if state == "completed":
+            return JSONResponse(
+                status_code=int(claim["status_code"]),
+                content=json.loads(claim["response_json"]),
                 headers={"Idempotency-Replayed": "true"},
             )
 
-        response = await call_next(request)
-        resp_body = b"".join([chunk async for chunk in response.body_iterator])
-        if 200 <= response.status_code < 500:
+        try:
+            response = await call_next(request)
+            resp_body = b"".join([chunk async for chunk in response.body_iterator])
+        except Exception:
+            release_fn(principal, key, request.method, path)
+            raise
+
+        max_bytes = configured_idempotency_max_response_bytes()
+        if 200 <= response.status_code < 500 and len(resp_body) <= max_bytes:
             try:
-                json.loads(resp_body.decode("utf-8"))
-                save_rec(
+                decoded = resp_body.decode("utf-8")
+                json.loads(decoded)
+                complete_fn(
+                    principal,
                     key,
                     request.method,
                     path,
-                    request_hash=req_hash,
                     status_code=response.status_code,
-                    response_json=resp_body.decode("utf-8"),
-                    ttl_seconds=configured_idempotency_ttl_seconds(),
+                    response_json=decoded,
+                    ttl_seconds=ttl_seconds,
                 )
             except (UnicodeDecodeError, json.JSONDecodeError):
-                pass
+                release_fn(principal, key, request.method, path)
+        else:
+            release_fn(principal, key, request.method, path)
 
         return Response(
             content=resp_body,
@@ -228,10 +266,24 @@ def configured_idempotency_ttl_seconds() -> int:
     return value
 
 
+def configured_idempotency_max_response_bytes() -> int:
+    value = int(os.getenv("MEMORY_IDEMPOTENCY_MAX_RESPONSE_BYTES", "1048576"))
+    if value < 64:
+        raise ValueError("MEMORY_IDEMPOTENCY_MAX_RESPONSE_BYTES must be at least 64.")
+    return value
+
+
 class IdempotencyMiddleware(BaseHTTPMiddleware):
     """Persist and replay Idempotency-Key responses for POST/PATCH/DELETE writes."""
 
     WRITE_METHODS = frozenset({"POST", "PATCH", "DELETE"})
+
+    @staticmethod
+    def _principal_id(request: Request) -> str:
+        api_key = request.headers.get("X-API-Key", "").strip()
+        if api_key:
+            return f"key:{hashlib.sha256(api_key.encode('utf-8')).hexdigest()[:16]}"
+        return "anonymous"
 
     async def dispatch(self, request: Request, call_next):
         if request.method not in self.WRITE_METHODS:
@@ -243,48 +295,72 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
 
         from memory_engine.api.dependencies import get_memory_service
 
-        # Respect dependency overrides in tests if configured on the FastAPI app.
         override = request.app.dependency_overrides.get(get_memory_service)
         service = override() if override is not None else get_memory_service()
         repo = getattr(service, "repository", None)
-        get_rec = getattr(repo, "get_idempotency_record", None)
-        save_rec = getattr(repo, "save_idempotency_record", None)
-        if get_rec is None or save_rec is None:
+        claim_fn = getattr(repo, "claim_idempotency_key", None)
+        complete_fn = getattr(repo, "complete_idempotency_key", None)
+        release_fn = getattr(repo, "release_idempotency_key", None)
+        if claim_fn is None or complete_fn is None or release_fn is None:
             return await call_next(request)
 
         body_bytes = await request.body()
         req_hash = hashlib.sha256(body_bytes).hexdigest()
         path = request.url.path
+        principal = self._principal_id(request)
+        ttl_seconds = configured_idempotency_ttl_seconds()
 
-        existing = get_rec(key, request.method, path)
-        if existing is not None:
-            if existing["request_hash"] != req_hash:
-                return JSONResponse(
-                    status_code=422,
-                    content={"detail": "Idempotency-Key reused with a different request payload"},
-                )
+        claim = claim_fn(
+            principal,
+            key,
+            request.method,
+            path,
+            request_hash=req_hash,
+            ttl_seconds=ttl_seconds,
+        )
+        state = claim["state"]
+        if state == "in_progress":
             return JSONResponse(
-                status_code=int(existing["status_code"]),
-                content=json.loads(existing["response_json"]),
+                status_code=409,
+                content={"detail": "Request with this Idempotency-Key is already in progress"},
+            )
+        if state == "mismatch":
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "Idempotency-Key reused with a different request payload"},
+            )
+        if state == "completed":
+            return JSONResponse(
+                status_code=int(claim["status_code"]),
+                content=json.loads(claim["response_json"]),
                 headers={"Idempotency-Replayed": "true"},
             )
 
-        response = await call_next(request)
-        resp_body = b"".join([chunk async for chunk in response.body_iterator])
-        if 200 <= response.status_code < 500:
+        try:
+            response = await call_next(request)
+            resp_body = b"".join([chunk async for chunk in response.body_iterator])
+        except Exception:
+            release_fn(principal, key, request.method, path)
+            raise
+
+        max_bytes = configured_idempotency_max_response_bytes()
+        if 200 <= response.status_code < 500 and len(resp_body) <= max_bytes:
             try:
-                json.loads(resp_body.decode("utf-8"))
-                save_rec(
+                decoded = resp_body.decode("utf-8")
+                json.loads(decoded)
+                complete_fn(
+                    principal,
                     key,
                     request.method,
                     path,
-                    request_hash=req_hash,
                     status_code=response.status_code,
-                    response_json=resp_body.decode("utf-8"),
-                    ttl_seconds=configured_idempotency_ttl_seconds(),
+                    response_json=decoded,
+                    ttl_seconds=ttl_seconds,
                 )
             except (UnicodeDecodeError, json.JSONDecodeError):
-                pass
+                release_fn(principal, key, request.method, path)
+        else:
+            release_fn(principal, key, request.method, path)
 
         return Response(
             content=resp_body,
