@@ -2,7 +2,7 @@
 
 A provenance-preserving, multi-layered cognitive memory system for LLM agents. It combines a canonical SQLite memory store and immutable content-addressed evidence with derived Qdrant vector and FalkorDB/embedded graph indexes, hybrid Reciprocal Rank Fusion (RRF) retrieval, asynchronous Dream consolidation, and an interactive Studio UI.
 
-> **Test Status:** **229 passed** across Phases 1–6 (`.venv/bin/python -m pytest tests/ -q`).
+> **Test Status:** **250 passed, 2 skipped** across Phases 1–6 (`.venv/bin/python -m pytest tests/ -q`; 2 opt-in live provider tests skip unless `RUN_LIVE_TESTS=1`).
 
 ---
 
@@ -29,10 +29,11 @@ flowchart LR
 ```
 
 ### Core Invariants
-1. **SQLite is the single canonical source of truth.** Vector (Qdrant) and Graph (FalkorDB / `EmbeddedGraphIndex`) are derived, eventually-consistent indexes backed by a durable `index_sync_jobs` outbox.
+1. **SQLite is the single canonical source of truth.** Vector (Qdrant) and Graph (FalkorDB / `EmbeddedGraphIndex`) are derived, eventually-consistent indexes backed by a durable `index_sync_jobs` outbox with dead-lettering (`MEMORY_INDEX_SYNC_MAX_ATTEMPTS`) and drift-repairing `reconcile()`.
 2. **JEV decides; `MemoryManager` mutates.** Decision adapters (`JEV`, `GeminiJEVAdapter`, `TypeSafeJEVAdapter`) only return `JEVDecision` recommendations and never mutate canonical state directly.
 3. **History is never destroyed.** Canonical lifecycle transitions are `ACTIVE -> SUPERSEDED -> ARCHIVED` (or `ACTIVE -> ARCHIVED`). `ARCHIVED` is terminal, and every mutation appends an immutable `MemoryDomainEvent` to `domain_events`.
-4. **Evidence is registered before persistence.** Raw bytes are hashed (SHA-256) into `ObjectStore` and registered in `EvidenceRegistry` before any memory is created or updated.
+4. **Evidence is atomic with memory writes.** Raw bytes are written to content-addressed SHA-256 `ObjectStore` first (with 1h-aged orphan GC via `sweep_orphans()`), and evidence metadata (`evidence_records`) commits in the same SQLite transaction as `memories` and `domain_events`.
+5. **Concurrency & idempotency safety.** Active duplicates are prevented at the DB layer via a partial `UNIQUE` index (`scope, normalized_hash`), `Idempotency-Key` writes are principal-scoped with `in_progress` locking (`409` on concurrent replay, `422` on payload mismatch), and `DreamQueue` + `DreamResultStore` share `dream.sqlite3` with lease reaping and stale-attempt rejection.
 
 ---
 
