@@ -84,7 +84,7 @@ class DreamOrchestrator:
         self.auto_consolidate_duplicates = auto_consolidate_duplicates
 
     def run_next(self) -> DreamExecution | None:
-        """Execute the oldest pending job.
+        """Reap expired leases and execute the oldest pending job.
 
         Returns None when the queue has no pending jobs.
 
@@ -92,6 +92,14 @@ class DreamOrchestrator:
         Once the configured attempt limit is reached, it stays failed.
         The original exception is re-raised so callers can observe errors.
         """
+        import os
+
+        lease_seconds = float(os.getenv("MEMORY_DREAM_LEASE_SECONDS", "300"))
+        self.queue.reap_stuck_jobs(
+            lease_timeout_seconds=lease_seconds,
+            max_attempts=self.engine.config.max_attempts,
+        )
+
         running = self.queue.claim_next(self.engine)
 
         if running is None:
@@ -234,17 +242,24 @@ class DreamOrchestrator:
             consolidation=consolidation,
         )
 
-        # Persist the report before marking the job completed.
+        # Persist the report and completed job atomically when sharing one SQLite DB.
         if self.result_store is not None:
             payload = dream_execution_to_dict(
                 execution.result,
                 execution.discovery,
                 execution.consolidation,
             )
-            self.result_store.save(completed.job_id, payload)
-
-        # Persist the completed job state.
-        self.queue.save(completed)
+            same_db = (
+                self.result_store.database_path == self.queue.database_path
+                and self.queue.database_path != ":memory:"
+            )
+            if same_db:
+                self.queue.complete_with_result(completed, payload)
+            else:
+                self.result_store.save(completed.job_id, payload)
+                self.queue.save(completed)
+        else:
+            self.queue.save(completed)
 
         return execution
 

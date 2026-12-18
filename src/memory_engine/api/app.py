@@ -1057,9 +1057,9 @@ def trigger_dream(
 
         data_dir = Path(os.environ.get("MEMORY_DATA_DIR", ".memory_data")).resolve()
         active_orch = DreamOrchestrator(
-            queue=DreamQueue(data_dir / "dream_jobs.sqlite3"),
+            queue=DreamQueue(data_dir / "dream.sqlite3"),
             memory_service=memory_service,
-            result_store=DreamResultStore(data_dir / "dream_results.sqlite3"),
+            result_store=DreamResultStore(data_dir / "dream.sqlite3"),
             graph_index=EmbeddedGraphIndex(),
             auto_consolidate_duplicates=req.auto_consolidate,
         )
@@ -1094,7 +1094,7 @@ def get_dream_job_status(
     if orchestrator is None:
         from memory_engine.dreaming import DreamQueue, DreamResultStore
         data_dir = Path(os.environ.get("MEMORY_DATA_DIR", ".memory_data")).resolve()
-        queue = DreamQueue(data_dir / "dream_jobs.sqlite3")
+        queue = DreamQueue(data_dir / "dream.sqlite3")
         job = queue.get(job_id)
         return {
             "job_id": job.job_id,

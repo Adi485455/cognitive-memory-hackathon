@@ -302,3 +302,117 @@ class DreamQueue:
                 raise
 
         return job
+
+    def complete_with_result(
+        self,
+        job: DreamJob,
+        result_payload: dict | None = None,
+    ) -> DreamJob:
+        """Atomically persist result payload (if any) and mark job completed in one DB transaction."""
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                if result_payload is not None:
+                    connection.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS dream_results (
+                            job_id TEXT PRIMARY KEY,
+                            payload_json TEXT NOT NULL
+                        )
+                        """
+                    )
+                    serialized_res = json.dumps(
+                        result_payload,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                    connection.execute(
+                        """
+                        INSERT INTO dream_results(job_id, payload_json)
+                        VALUES (?, ?)
+                        ON CONFLICT(job_id) DO NOTHING
+                        """,
+                        (job.job_id, serialized_res),
+                    )
+
+                cursor = connection.execute(
+                    """
+                    UPDATE dream_jobs
+                    SET status = ?, attempt = ?, record_json = ?
+                    WHERE job_id = ?
+                    """,
+                    (
+                        job.status.value,
+                        job.attempt,
+                        self._serialize(job),
+                        job.job_id,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise KeyError(f"Dream job not found: {job.job_id}")
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        return job
+
+    def reap_stuck_jobs(
+        self,
+        *,
+        lease_timeout_seconds: float,
+        max_attempts: int,
+    ) -> int:
+        """Requeue or fail RUNNING jobs whose lease has expired."""
+        from dataclasses import replace
+        from datetime import timezone
+
+        if lease_timeout_seconds <= 0:
+            raise ValueError("lease_timeout_seconds must be positive")
+        now = datetime.now(timezone.utc)
+        reaped = 0
+
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                rows = connection.execute(
+                    "SELECT job_id, record_json FROM dream_jobs WHERE status = ?",
+                    (DreamJobStatus.RUNNING.value,),
+                ).fetchall()
+                for row in rows:
+                    job = self._deserialize(row["record_json"])
+                    if job.started_at is None:
+                        continue
+                    elapsed = (now - job.started_at).total_seconds()
+                    if elapsed < lease_timeout_seconds:
+                        continue
+                    if job.attempt < max_attempts:
+                        updated = replace(
+                            job,
+                            status=DreamJobStatus.PENDING,
+                            started_at=None,
+                            completed_at=None,
+                            error="Reaped after lease timeout",
+                        )
+                    else:
+                        updated = replace(
+                            job,
+                            status=DreamJobStatus.FAILED,
+                            completed_at=now,
+                            error="Exceeded max attempts after lease timeout",
+                        )
+                    connection.execute(
+                        "UPDATE dream_jobs SET status = ?, attempt = ?, record_json = ? WHERE job_id = ?",
+                        (
+                            updated.status.value,
+                            updated.attempt,
+                            self._serialize(updated),
+                            updated.job_id,
+                        ),
+                    )
+                    reaped += 1
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        return reaped

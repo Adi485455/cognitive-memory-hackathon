@@ -165,9 +165,9 @@ def get_dream_orchestrator() -> DreamOrchestrator | None:
         os.environ.get("MEMORY_DATA_DIR", ".memory_data")
     ).resolve()
     return DreamOrchestrator(
-        queue=DreamQueue(data_dir / "dream_jobs.sqlite3"),
+        queue=DreamQueue(data_dir / "dream.sqlite3"),
         memory_service=memory_service,
-        result_store=DreamResultStore(data_dir / "dream_results.sqlite3"),
+        result_store=DreamResultStore(data_dir / "dream.sqlite3"),
         graph_index=synchronizer.graph_index,
     )
 
