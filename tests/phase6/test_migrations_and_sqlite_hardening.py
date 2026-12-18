@@ -78,6 +78,19 @@ def test_invalid_sqlite_synchronous_mode_fails_fast(tmp_path, monkeypatch):
         SQLiteMemoryRepository(tmp_path / "bad_pragma.sqlite3")
 
 
+def test_sqlite_synchronous_defaults_to_full_and_normal_is_opt_in(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEMORY_SQLITE_SYNCHRONOUS", raising=False)
+    repo_full = SQLiteMemoryRepository(tmp_path / "full.sqlite3")
+    with repo_full._connect() as conn:
+        # SQLite PRAGMA synchronous: 2 == FULL, 1 == NORMAL
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 2
+
+    monkeypatch.setenv("MEMORY_SQLITE_SYNCHRONOUS", "NORMAL")
+    repo_norm = SQLiteMemoryRepository(tmp_path / "norm.sqlite3")
+    with repo_norm._connect() as conn:
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
+
+
 def test_v2_migration_archives_older_active_duplicates_deterministically_and_logs(tmp_path, caplog):
     import logging
 

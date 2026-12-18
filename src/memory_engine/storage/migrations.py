@@ -22,7 +22,7 @@ def normalize_content_hash(content: str) -> str:
 
 
 def configured_synchronous_mode() -> str:
-    mode = os.getenv("MEMORY_SQLITE_SYNCHRONOUS", "NORMAL").strip().upper()
+    mode = os.getenv("MEMORY_SQLITE_SYNCHRONOUS", "FULL").strip().upper()
     if mode not in {"NORMAL", "FULL"}:
         raise ValueError(
             f"Invalid MEMORY_SQLITE_SYNCHRONOUS={mode!r}. Expected 'NORMAL' or 'FULL'."
