@@ -18,11 +18,11 @@ class GeminiJEVAdapter:
         self,
         *,
         api_key: str | None = None,
-        model: str = "gemini-2.5-flash",
+        model: str | None = None,
         fallback: JEV | None = None,
     ) -> None:
         self.api_key = api_key or os.getenv("GEMINI_API_KEY")
-        self.model = model
+        self.model = model or os.getenv("MEMORY_GEMINI_MODEL", "gemini-3.5-flash-lite")
         self.fallback = fallback or JEV()
 
     def evaluate(

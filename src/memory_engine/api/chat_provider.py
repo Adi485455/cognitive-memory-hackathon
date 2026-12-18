@@ -35,11 +35,11 @@ class GeminiChatProvider:
         self,
         *,
         api_key: str,
-        model: str = "gemini-2.5-flash",
+        model: str | None = None,
         timeout_seconds: float = 20.0,
     ) -> None:
         self.api_key = api_key
-        self.model = model
+        self.model = model or os.getenv("MEMORY_GEMINI_MODEL", "gemini-3.5-flash-lite")
         self.timeout_seconds = timeout_seconds
 
     def generate(self, *, system_prompt: str, user_prompt: str) -> str:
@@ -78,11 +78,11 @@ class GroqChatProvider:
         self,
         *,
         api_key: str,
-        model: str = "llama-3.3-70b-versatile",
+        model: str | None = None,
         timeout_seconds: float = 20.0,
     ) -> None:
         self.api_key = api_key
-        self.model = model
+        self.model = model or os.getenv("MEMORY_GROQ_MODEL", "openai/gpt-oss-20b")
         self.timeout_seconds = timeout_seconds
 
     def generate(self, *, system_prompt: str, user_prompt: str) -> str:
